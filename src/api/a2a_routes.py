@@ -101,7 +101,7 @@ task_push_configs = {}
 task_states = {}
 
 
-async def verify_api_key(db: Session, request: Request, x_api_key: str) -> Union[JSONResponse, bool]:
+async def verify_api_key(db: Session, request: Request, x_api_key: str, agent_id: Optional[uuid.UUID] = None) -> Union[JSONResponse, bool]:
     """Verifies API key against agent config. Returns True if valid, JSONResponse if error."""
     if not x_api_key:
         return error_response(
@@ -111,9 +111,14 @@ async def verify_api_key(db: Session, request: Request, x_api_key: str) -> Union
             status_code=status.HTTP_401_UNAUTHORIZED
         )
 
-    textQuery = f"SELECT * FROM {Agent.__tablename__} WHERE config->>'api_key' = :api_key LIMIT 1"
+    textQuery = f"SELECT * FROM {Agent.__tablename__} WHERE config->>'api_key' = :api_key"
+    values = {"api_key": x_api_key}
+    if agent_id is not None:
+        textQuery += " AND id = :agent_id"
+        values["agent_id"] = agent_id
+    textQuery += " LIMIT 1"
     query = text(textQuery)
-    result = db.execute(query, {"api_key": x_api_key}).first()
+    result = db.execute(query, values).first()
 
     if not result:
         return error_response(
@@ -657,7 +662,9 @@ async def process_a2a_message(
     
     if not is_agent_bot:
         # Regular API key validation for non-Agent Bot requests
-        await verify_api_key(db, request, x_api_key)
+        api_key_result = await verify_api_key(db, request, x_api_key, agent_id)
+        if api_key_result is not True:
+            return api_key_result
     else:
         logger.info(f"🤖 Agent Bot authentication already validated by middleware")
 
@@ -695,8 +702,48 @@ async def process_a2a_message(
 
         logger.info(f"📝 Method: {method}, ID: {request_id}")
 
+        if request.headers.get("X-Knowledge-Grant") and method != "message/send":
+            return error_response(request=request, code=map_status_to_error_code(status.HTTP_403_FORBIDDEN),
+                                  message="Knowledge dispatch requires message/send", status_code=status.HTTP_403_FORBIDDEN)
+        if method == "message/stream":
+            from src.services.knowledge_runtime.retrieval import dispatch_required
+            try:
+                if dispatch_required(str(agent_id)):
+                    return error_response(request=request, code=map_status_to_error_code(status.HTTP_403_FORBIDDEN),
+                                          message="Knowledge dispatch does not support streaming", status_code=status.HTTP_403_FORBIDDEN)
+            except ValueError:
+                return error_response(request=request, code=map_status_to_error_code(status.HTTP_503_SERVICE_UNAVAILABLE),
+                                      message="Knowledge dispatch configuration invalid", status_code=status.HTTP_503_SERVICE_UNAVAILABLE)
+
         if method == "message/send":
-            return await handle_message_send(agent_id, params, request_id, request, db)
+            from src.services.knowledge_runtime.retrieval import authenticated_dispatch, dispatch_required
+
+            grant = request.headers.get("X-Knowledge-Grant", "")
+            try:
+                required = dispatch_required(str(agent_id))
+            except ValueError:
+                return error_response(request=request, code=map_status_to_error_code(status.HTTP_503_SERVICE_UNAVAILABLE),
+                                      message="Knowledge dispatch configuration invalid", status_code=status.HTTP_503_SERVICE_UNAVAILABLE)
+            if required and not grant:
+                return error_response(request=request, code=map_status_to_error_code(status.HTTP_403_FORBIDDEN),
+                                      message="Knowledge dispatch required", status_code=status.HTTP_403_FORBIDDEN)
+            with authenticated_dispatch(grant, await request.body(), str(agent_id)) as dispatch:
+                if grant:
+                    if dispatch is None:
+                        return error_response(request=request, code=map_status_to_error_code(status.HTTP_403_FORBIDDEN),
+                                              message="Invalid knowledge dispatch", status_code=status.HTTP_403_FORBIDDEN)
+                    from src.services.knowledge_runtime.dispatch_claims import consume_dispatch
+                    try:
+                        accepted = consume_dispatch(db, dispatch.claims)
+                    except Exception as error:
+                        db.rollback()
+                        logger.error("Knowledge dispatch claim unavailable: %s", type(error).__name__)
+                        return error_response(request=request, code=map_status_to_error_code(status.HTTP_503_SERVICE_UNAVAILABLE),
+                                              message="Knowledge dispatch unavailable", status_code=status.HTTP_503_SERVICE_UNAVAILABLE)
+                    if not accepted:
+                        return error_response(request=request, code=map_status_to_error_code(status.HTTP_409_CONFLICT),
+                                              message="Knowledge dispatch already consumed", status_code=status.HTTP_409_CONFLICT)
+                return await handle_message_send(agent_id, params, request_id, request, db)
         elif method == "message/stream":
             return await handle_message_stream(agent_id, params, request_id, request, db)
         elif method == "tasks/get":
@@ -880,6 +927,8 @@ async def handle_message_send(
     """Handle message/send according to A2A spec."""
 
     logger.info(f"🔄 Processing message/send for agent {agent_id}")
+    from src.services.knowledge_runtime.retrieval import current_dispatch
+    protected = current_dispatch()
 
     # Extract message from params
     message = params.get("message")
@@ -904,6 +953,11 @@ async def handle_message_send(
     # Support alternative format: pushNotificationConfig directly in params (for backward compatibility)
     if not push_notification_config:
         push_notification_config = params.get("pushNotificationConfig")
+
+    if protected and (push_notification_config or params.get('contextId') != protected.claims['conversation_id']
+                      or params.get('userId') != protected.claims['contact_id']):
+        return error_response(request=request, code=map_status_to_error_code(status.HTTP_403_FORBIDDEN),
+                              message="Invalid protected execution context", status_code=status.HTTP_403_FORBIDDEN)
 
     logger.info(
         f"🔔 Push notification config found: {push_notification_config is not None}"
@@ -984,6 +1038,9 @@ async def handle_message_send(
     # Extract text and files from message
     text = extract_text_from_message(message)
     files = extract_files_from_message(message)
+    if protected and files:
+        return error_response(request=request, code=map_status_to_error_code(status.HTTP_400_BAD_REQUEST),
+                              message="Protected execution currently supports text only", status_code=status.HTTP_400_BAD_REQUEST)
 
     # Allow empty text if we have files
     if not text and not files:
@@ -1137,14 +1194,14 @@ async def handle_message_send(
         logger.info(
             f"🔍 Attempting to extract conversation history for agent {agent_id}, context {context_id}"
         )
-        conversation_history = await extract_conversation_history(str(agent_id), context_id, db=db)
+        conversation_history = [] if protected else await extract_conversation_history(str(agent_id), context_id, db=db)
         logger.info(
             f"📚 Session history extracted: {len(conversation_history)} messages"
         )
 
         # Extract history from params
         logger.info(f"🔍 Attempting to extract history from request params")
-        request_history = extract_history_from_params(params)
+        request_history = [] if protected else extract_history_from_params(params)
         logger.info(f"📝 Request history extracted: {len(request_history)} messages")
 
         # Combine histories
@@ -1164,7 +1221,7 @@ async def handle_message_send(
             f"📚 ADK will provide session context automatically ({len(combined_history)} previous messages available)"
         )
 
-        metadata = extract_metadata_from_request(params)
+        metadata = {} if protected else extract_metadata_from_request(params)
         logger.info(f"📋 Extracted metadata fields: {len(metadata)}")
         
         # Extract userId from params (contact_id sent from Rails)
@@ -1178,7 +1235,7 @@ async def handle_message_send(
         # Build session_id using agent_id from URL (evo-core-service agent ID)
         # Session ID format: {conversation_uuid}_{agent_id}
         # agent_id comes from the URL (/api/v1/a2a/{agent_id})
-        session_id = f"{context_id}_{agent_id}"
+        session_id = f"knowledge_{protected.claims['jti']}" if protected else f"{context_id}_{agent_id}"
         logger.info(f"📋 Using session_id: {session_id}")
 
         agent_execution_started = True
@@ -1225,9 +1282,13 @@ async def handle_message_send(
         structured = extract_structured_from_message_history(result.get("message_history"))
         artifacts = build_a2a_artifacts(
             final_response,
-            structured,
+            None if protected else structured,
             terminal_handoff=result.get("terminal_handoff") is True,
         )
+        if protected:
+            from src.services.knowledge_runtime.retrieval import response_proof
+            proof = response_proof(protected, final_response, result.get('knowledge_config_sha256') or '')
+            artifacts.append({'artifactId': str(uuid.uuid4()), 'parts': [{'type': 'data', 'data': {'knowledge_provenance': proof}}]})
 
         # Create A2A compliant response with history
         task_response = create_task_response(

@@ -77,6 +77,10 @@ def build_client(auth_response):
     async def sync(session_id: str, request: Request):
         return {"token_info": request.state.user_context["token_info"]}
 
+    @app.post("/api/v1/a2a/{agent_id}")
+    async def a2a(agent_id: str, request: Request):
+        return {"agent_id": request.state.user_context["agent_id"]}
+
     app.add_middleware(EvoAuthMiddleware)
 
     auth_service = MagicMock()
@@ -185,6 +189,27 @@ class TestAgentApiKeyPath:
 
 
 class TestAgentApiKeySyncPath:
+    def test_a2a_runtime_key_is_scoped_to_the_requested_agent(self):
+        client, _ = build_client(None)
+        with patch("src.middleware.evo_auth.get_db") as get_db, patch(
+            "src.middleware.evo_auth.agent_service.validate_agent_api_key",
+            AsyncMock(return_value={"valid": True, "agent_id": AGENT_ID, "agent_name": "bot"}),
+        ) as validate:
+            get_db.return_value = iter([MagicMock()])
+            response = client.post(f"/api/v1/a2a/{AGENT_ID}", headers={"X-API-Key": "agent-api-key"})
+        assert response.status_code == 200
+        assert response.json()["agent_id"] == AGENT_ID
+        assert validate.await_args.args[1:] == (AGENT_ID, "agent-api-key")
+
+    def test_a2a_rejects_wrong_agent_key(self):
+        client, _ = build_client(None)
+        with patch("src.middleware.evo_auth.get_db") as get_db, patch(
+            "src.middleware.evo_auth.agent_service.validate_agent_api_key", AsyncMock(return_value={"valid": False}),
+        ):
+            get_db.return_value = iter([MagicMock()])
+            response = client.post(f"/api/v1/a2a/{AGENT_ID}", headers={"X-API-Key": "wrong"})
+        assert response.status_code == 401
+
     def test_x_api_key_authenticates_on_sync_route(self):
         """AC3: the CRM authenticates agent bots with X-API-Key on /sync/ routes.
 
