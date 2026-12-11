@@ -151,6 +151,7 @@ class TestA2AMessageSendErrorEnvelope:
         # ADK call; replacing it with a raising AsyncMock drops us straight
         # into the exception handler we want to characterize.
         request = AsyncMock(spec=Request)
+        request.headers = {}
         with patch.object(
             a2a_routes,
             "run_agent",
