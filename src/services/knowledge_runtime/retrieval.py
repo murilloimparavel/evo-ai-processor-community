@@ -112,6 +112,56 @@ def response_proof(dispatch: Dispatch, content: str, config_sha256: str) -> str:
     return jwt.encode(proof, os.environ['KNOWLEDGE_EXECUTOR_PRIVATE_KEY'], algorithm='RS256')
 
 
+async def revalidate_replay(dispatch: Dispatch, response: dict) -> bool:
+    """Ask CRM to revalidate a completed response before returning it again.
+
+    Missing configuration, malformed cached evidence, or any CRM error denies
+    replay. The CRM endpoint validates the cached response proof against current
+    access and source state without creating a message or provenance record.
+    """
+    try:
+        if (not _retrieval_enabled() or dispatch.invalid
+                or os.getenv('KNOWLEDGE_RUNTIME_REPLAY_ENABLED') != 'true'):
+            return False
+        artifacts = response['artifacts']
+        proofs = [
+            part['data']['knowledge_provenance']
+            for artifact in artifacts
+            for part in artifact.get('parts', [])
+            if part.get('type') == 'data'
+            and isinstance(part.get('data'), dict)
+            and 'knowledge_provenance' in part['data']
+        ]
+        if len(proofs) != 1 or not isinstance(proofs[0], str):
+            return False
+        contents = [
+            part['text']
+            for artifact in artifacts
+            for part in artifact.get('parts', [])
+            if part.get('type') == 'text' and isinstance(part.get('text'), str)
+        ]
+        if len(contents) != 1:
+            return False
+        url = os.environ['KNOWLEDGE_RUNTIME_REPLAY_CHECK_URL']
+        parsed = urlparse(url)
+        if (parsed.scheme != 'https' or not parsed.hostname or parsed.username or parsed.password
+                or parsed.query or parsed.fragment or parsed.path != '/internal/knowledge_runtime/replay-check'):
+            return False
+        token = os.environ['KNOWLEDGE_RUNTIME_REPLAY_TOKEN']
+        if len(token) < 32:
+            return False
+        body = json.dumps({'content': contents[0]}, separators=(',', ':')).encode()
+        headers = {
+            'Content-Type': 'application/json', 'X-Knowledge-Replay-Token': token,
+            'X-Knowledge-Grant': dispatch.grant, 'X-Knowledge-Executor': proofs[0],
+        }
+        async with httpx.AsyncClient(timeout=10, follow_redirects=False) as client:
+            result = await client.post(url, content=body, headers=headers)
+        return result.status_code == 200 and result.json() == {'valid': True}
+    except (KeyError, ValueError, TypeError, jwt.PyJWTError, httpx.HTTPError):
+        return False
+
+
 def create_crm_knowledge_tool(agent_id: str) -> FunctionTool:
     async def search_crm_knowledge(query: str) -> dict:
         """Search published CRM knowledge that is explicitly available to this agent."""

@@ -94,6 +94,10 @@ class Settings(BaseSettings):
     RATE_LIMIT_CLIENT_BURST: int = int(os.getenv("RATE_LIMIT_CLIENT_BURST", 10))
     RATE_LIMIT_CLEANUP_INTERVAL: int = int(os.getenv("RATE_LIMIT_CLEANUP_INTERVAL", "300"))  # 5 minutes in seconds
 
+    # Protected knowledge replay payload cleanup
+    KNOWLEDGE_REPLAY_CLEANUP_INTERVAL: int = int(os.getenv("KNOWLEDGE_REPLAY_CLEANUP_INTERVAL", "300"))
+    KNOWLEDGE_REPLAY_CLEANUP_BATCH_SIZE: int = int(os.getenv("KNOWLEDGE_REPLAY_CLEANUP_BATCH_SIZE", "500"))
+
     # Health Check settings
     HEALTH_CHECK_TIMEOUT: float = float(os.getenv("HEALTH_CHECK_TIMEOUT", "5.0"))  # 5 seconds
     READINESS_CHECK_TIMEOUT: float = float(os.getenv("READINESS_CHECK_TIMEOUT", "2.0"))  # 2 seconds

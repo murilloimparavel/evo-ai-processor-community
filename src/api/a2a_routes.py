@@ -732,7 +732,7 @@ async def process_a2a_message(
                     if dispatch is None:
                         return error_response(request=request, code=map_status_to_error_code(status.HTTP_403_FORBIDDEN),
                                               message="Invalid knowledge dispatch", status_code=status.HTTP_403_FORBIDDEN)
-                    from src.services.knowledge_runtime.dispatch_claims import consume_dispatch
+                    from src.services.knowledge_runtime.dispatch_claims import consume_dispatch, completed_response
                     try:
                         accepted = consume_dispatch(db, dispatch.claims)
                     except Exception as error:
@@ -741,8 +741,23 @@ async def process_a2a_message(
                         return error_response(request=request, code=map_status_to_error_code(status.HTTP_503_SERVICE_UNAVAILABLE),
                                               message="Knowledge dispatch unavailable", status_code=status.HTTP_503_SERVICE_UNAVAILABLE)
                     if not accepted:
+                        try:
+                            cached_response = completed_response(db, dispatch.claims)
+                            if cached_response is not None:
+                                from src.services.knowledge_runtime.retrieval import revalidate_replay
+                                if await revalidate_replay(dispatch, cached_response):
+                                    return JSONResponse(content={"jsonrpc": "2.0", "id": request_id,
+                                                                 "result": cached_response})
+                        except Exception as error:
+                            db.rollback()
+                            logger.error("Knowledge dispatch replay unavailable: %s", type(error).__name__)
+                            return error_response(request=request,
+                                                  code=map_status_to_error_code(status.HTTP_503_SERVICE_UNAVAILABLE),
+                                                  message="Knowledge dispatch replay unavailable",
+                                                  status_code=status.HTTP_503_SERVICE_UNAVAILABLE)
                         return error_response(request=request, code=map_status_to_error_code(status.HTTP_409_CONFLICT),
-                                              message="Knowledge dispatch already consumed", status_code=status.HTTP_409_CONFLICT)
+                                              message="Knowledge dispatch already consumed or replay is not authorized",
+                                              status_code=status.HTTP_409_CONFLICT)
                 return await handle_message_send(agent_id, params, request_id, request, db)
         elif method == "message/stream":
             return await handle_message_stream(agent_id, params, request_id, request, db)
@@ -1280,6 +1295,7 @@ async def handle_message_send(
         }
 
         structured = extract_structured_from_message_history(result.get("message_history"))
+        # Protected agents deliberately omit structured output, so select artifacts cannot be emitted.
         artifacts = build_a2a_artifacts(
             final_response,
             None if protected else structured,
@@ -1299,6 +1315,10 @@ async def handle_message_send(
             combined_history if combined_history else None,
             current_user_message,
         )
+
+        if protected:
+            from src.services.knowledge_runtime.dispatch_claims import complete_dispatch
+            complete_dispatch(db, protected.claims, task_response)
 
         if owns_idempotency_record:
             complete_idempotency(
