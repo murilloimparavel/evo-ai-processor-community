@@ -47,10 +47,35 @@ from src.evo_extension_points import (
 import asyncio
 import json
 import uuid
+import hashlib
 
 logger = setup_logger(__name__)
 
 _INVALID_REPLIES = {"no response captured.", "no response", "no content to process"}
+
+
+def _isolate_protected_agent(root_agent, knowledge_enabled: bool = True):
+    from google.adk.agents import LlmAgent
+
+    if not isinstance(root_agent, LlmAgent) or root_agent.sub_agents:
+        raise ValueError('Protected execution requires a single root LLM agent')
+    search_tools = [tool for tool in root_agent.tools if getattr(tool, 'name', None) == 'search_crm_knowledge']
+    if knowledge_enabled and len(search_tools) != 1:
+        raise ValueError('Protected knowledge tool unavailable')
+    if not knowledge_enabled:
+        # A stale or shared builder object must not leak the tool across grants.
+        search_tools = []
+    root_agent.tools = search_tools
+    if isinstance(root_agent.instruction, str):
+        root_agent.instruction = root_agent.instruction.replace('{_system_data}', '')
+    for callback in ('before_agent_callback', 'after_agent_callback', 'before_model_callback',
+                     'after_model_callback', 'before_tool_callback', 'after_tool_callback'):
+        if hasattr(root_agent, callback):
+            setattr(root_agent, callback, None)
+    snapshot = {'name': root_agent.name, 'instruction': root_agent.instruction,
+                'model': str(getattr(root_agent.model, 'model', root_agent.model)),
+                'tools': [tool.name for tool in search_tools]}
+    return hashlib.sha256(json.dumps(snapshot, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
 
 
 def _sendable_text(value: Any) -> bool:
@@ -211,6 +236,15 @@ class StandardRunner:
 
             # Get and build agent
             root_agent, state_params = await self.utils.get_and_build_agent(agent_id)
+            from src.services.knowledge_runtime.retrieval import current_dispatch
+            protected_dispatch = current_dispatch()
+            config_sha256 = None
+            if protected_dispatch:
+                from google.adk.sessions import InMemorySessionService
+                config_sha256 = _isolate_protected_agent(root_agent, protected_dispatch.knowledge_enabled)
+                session_service = InMemorySessionService()
+                memory_service = None
+                metadata = {}
             if is_inactivity_action:
                 self._disable_agent_tools(root_agent)
 
@@ -227,9 +261,12 @@ class StandardRunner:
             # Get or create session
             # Use user_id (contact_id) if provided, otherwise fallback to external_id (conversation UUID)
             effective_user_id = user_id if user_id else external_id
-            session = await self.utils.get_or_create_session(
-                session_service, agent_id, effective_user_id, adk_session_id
-            )
+            if protected_dispatch:
+                session = await session_service.create_session(app_name=agent_id, user_id=effective_user_id, session_id=adk_session_id)
+            else:
+                session = await self.utils.get_or_create_session(
+                    session_service, agent_id, effective_user_id, adk_session_id
+                )
 
             # Setup session state
             await self.utils.setup_session_state(
@@ -685,6 +722,7 @@ class StandardRunner:
                 "final_response": final_response_text,
                 "message_history": message_history,
                 "terminal_handoff": terminal_handoff,
+                "knowledge_config_sha256": config_sha256,
             }
 
         except AgentNotFoundError as e:

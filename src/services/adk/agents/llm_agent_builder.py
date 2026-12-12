@@ -472,6 +472,11 @@ class LlmAgentBuilder:
         custom_tools = self.tool_builder.build_tools(
             merged_config, self.db, str(agent.id)
         )
+        # Tool visibility is derived per execution from the signed grant. No
+        # cached agent or mutable shared tool list determines authorization.
+        from src.services.knowledge_runtime.retrieval import create_crm_knowledge_tool, knowledge_tool_enabled
+        if knowledge_tool_enabled(str(agent.id)):
+            custom_tools.append(create_crm_knowledge_tool(str(agent.id)))
 
         # Get MCP tools from the configuration
         mcp_tools = []

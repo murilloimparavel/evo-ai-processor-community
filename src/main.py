@@ -29,12 +29,15 @@
 
 import os
 import sys
+import asyncio
+from contextlib import asynccontextmanager
 from pathlib import Path
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from src.config.database import engine, Base
 from src.config.settings import settings
+from src.services.knowledge_runtime import dispatch_claims
 from src.utils.logger import setup_logger
 from src.middleware.rate_limit import GlobalRateLimitMiddleware, RateLimitMiddleware
 
@@ -89,6 +92,41 @@ sys.path.append(str(root_dir))
 # Configure logger
 logger = setup_logger(__name__)
 
+async def _cleanup_expired_knowledge_responses() -> None:
+    """Run the synchronous bounded cleanup away from the event loop."""
+    def cleanup_batch():
+        with engine.connect() as connection:
+            return dispatch_claims.cleanup_expired_responses(
+                connection, settings.KNOWLEDGE_REPLAY_CLEANUP_BATCH_SIZE
+            )
+
+    try:
+        removed = await asyncio.to_thread(cleanup_batch)
+        if removed:
+            logger.info("Cleared %s expired knowledge replay responses", removed)
+    except Exception:
+        logger.exception("Knowledge replay response cleanup failed; it will retry")
+
+
+async def _knowledge_replay_cleanup_loop() -> None:
+    while True:
+        await _cleanup_expired_knowledge_responses()
+        await asyncio.sleep(max(1, settings.KNOWLEDGE_REPLAY_CLEANUP_INTERVAL))
+
+
+@asynccontextmanager
+async def lifespan(_app):
+    cleanup_task = asyncio.create_task(_knowledge_replay_cleanup_loop())
+    try:
+        yield
+    finally:
+        cleanup_task.cancel()
+        try:
+            await cleanup_task
+        except asyncio.CancelledError:
+            pass
+
+
 # FastAPI initialization
 app = FastAPI(
     title=settings.API_TITLE,
@@ -98,6 +136,7 @@ app = FastAPI(
     docs_url=None,
     redoc_url=None,
     openapi_url=None,
+    lifespan=lifespan,
 )
 
 # Register exception handlers for standardized error responses
