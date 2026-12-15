@@ -7,6 +7,7 @@ evo-auth-service). Both must authenticate against the processor. EVO-2123.
 
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import jwt
 import pytest
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
@@ -247,6 +248,23 @@ class TestAgentApiKeySyncPath:
 
 class TestWebSocketTokenTypes:
     """The WS handshake bypasses the HTTP middleware and authenticates on its own."""
+
+    @pytest.mark.asyncio
+    async def test_ws_local_fallback_checks_signature_expiry_and_algorithm(self):
+        secret = "a" * 64
+        claims = {"sub": "local-user"}
+        with patch("src.api.chat_routes.settings") as settings:
+            settings.JWT_SECRET_KEY = secret
+            settings.JWT_ALGORITHM = "HS256"
+            valid = jwt.encode(claims, secret, algorithm="HS256")
+            assert await get_jwt_token_ws(valid) == claims
+            for invalid in (
+                jwt.encode(claims, "b" * 64, algorithm="HS256"),
+                jwt.encode({**claims, "exp": 1}, secret, algorithm="HS256"),
+                jwt.encode(claims, secret, algorithm="HS512"),
+                "malformed",
+            ):
+                assert await get_jwt_token_ws(invalid) is None
 
     @staticmethod
     def _auth_service(valid_for):
