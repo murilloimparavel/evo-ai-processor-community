@@ -47,7 +47,7 @@ dependencies = [
     "opentelemetry-sdk==1.37.0",
     "opentelemetry-exporter-otlp>=1.36.0",
     "a2a-sdk==0.2.4",
-    "mcp==1.28.1",
+    "mcp==1.30.0",
     "langgraph==1.2.25",
     "litellm==1.113.4",
     "greenlet==3.2.3",
