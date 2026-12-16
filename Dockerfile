@@ -1,6 +1,7 @@
 FROM ghcr.io/astral-sh/uv:0.11.33 AS uv
 FROM oven/bun:1.4.5 AS bun
 FROM docker:29-cli AS docker-cli
+FROM node:24.24.0-bookworm-slim AS node
 
 FROM cgr.dev/chainguard/wolfi-base:latest AS base
 
@@ -22,14 +23,15 @@ RUN uv venv --python /usr/bin/python3.11 "$VIRTUAL_ENV" && uv pip install --no-c
 
 FROM base AS runtime
 # Compose uses curl for health checks. MCP stdio servers can use npx or Docker CLI.
-RUN apk add --no-cache curl libpq-18 libstdc++ nodejs-24
+RUN apk add --no-cache curl libpq-18 libstdc++
+COPY --from=node /usr/local/bin/node /usr/local/bin/node
 COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
 COPY --from=docker-cli /usr/local/bin/docker /usr/local/bin/docker
 # npm 12.2.3 still bundles tar 7. Use Bun for MCP package execution, keeping
 # Node as the interpreter for Node shebangs. Only npx-style MCP launches
 # (npx [-y|--yes] package [args]) are supported, not the general npm CLI.
 RUN printf '%s\n' '#!/bin/sh' 'exec bun x "$@"' > /usr/local/bin/npx \
-    && chmod 755 /usr/local/bin/npx && node --version && docker --version \
+    && chmod 755 /usr/local/bin/npx && test "$(node --version)" = v24.24.0 && docker --version \
     && test "$(npx -y semver@7.7.4 1.2.3)" = 1.2.3 \
     && test "$(npx --yes semver@7.7.4 1.2.3)" = 1.2.3 \
     && rm -rf /root/.bun/install/cache
