@@ -104,11 +104,33 @@ class EvoAuthMiddleware(BaseHTTPMiddleware):
                 else:
                     logger.warning(f"EvoAuth: Could not extract agent_id from /sync/ path: {request.url.path}")
         
-        # Extract token
+        # The Runtime sends only X-API-Key. Validate that key against the
+        # exact A2A agent, without overriding explicitly supplied credentials.
+        import re
+        match = re.fullmatch(r'/api/v1/a2a/([0-9a-fA-F-]{36})', request.url.path)
+        api_key = request.headers.get('x-api-key')
+        explicit = request.headers.get('authorization') or request.headers.get('api_access_token') or request.headers.get('api-access-token')
+        if request.method == 'POST' and match and api_key and not explicit:
+            db = next(get_db())
+            try:
+                result = await agent_service.validate_agent_api_key(db, match.group(1), api_key)
+            except Exception as error:
+                logger.warning('Agent API key validation unavailable: %s', type(error).__name__)
+                return self._service_unavailable_response('Agent authentication unavailable')
+            finally:
+                db.close()
+            if not result or not result.get('valid'):
+                return self._unauthorized_response('Invalid agent API key')
+            context = {'agent_id': result['agent_id'], 'agent_name': result['agent_name'],
+                       'is_agent_bot': True, 'token_info': {'access_token': api_key, 'type': 'agent_api_key'}}
+            request.state.user_context = context
+            request.state.current_user = context
+            return await call_next(request)
+
         token, token_type = self._extract_token(request)
         if not token:
             return self._unauthorized_response("No authentication token provided")
-        
+
         # Validate with auth service
         try:
             auth_service = get_auth_service()

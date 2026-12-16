@@ -7,6 +7,7 @@ evo-auth-service). Both must authenticate against the processor. EVO-2123.
 
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import jwt
 import pytest
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
@@ -76,6 +77,10 @@ def build_client(auth_response):
     @app.post("/api/v1/sessions/sync/{session_id}")
     async def sync(session_id: str, request: Request):
         return {"token_info": request.state.user_context["token_info"]}
+
+    @app.post("/api/v1/a2a/{agent_id}")
+    async def a2a(agent_id: str, request: Request):
+        return {"agent_id": request.state.user_context["agent_id"]}
 
     app.add_middleware(EvoAuthMiddleware)
 
@@ -185,6 +190,27 @@ class TestAgentApiKeyPath:
 
 
 class TestAgentApiKeySyncPath:
+    def test_a2a_runtime_key_is_scoped_to_the_requested_agent(self):
+        client, _ = build_client(None)
+        with patch("src.middleware.evo_auth.get_db") as get_db, patch(
+            "src.middleware.evo_auth.agent_service.validate_agent_api_key",
+            AsyncMock(return_value={"valid": True, "agent_id": AGENT_ID, "agent_name": "bot"}),
+        ) as validate:
+            get_db.return_value = iter([MagicMock()])
+            response = client.post(f"/api/v1/a2a/{AGENT_ID}", headers={"X-API-Key": "agent-api-key"})
+        assert response.status_code == 200
+        assert response.json()["agent_id"] == AGENT_ID
+        assert validate.await_args.args[1:] == (AGENT_ID, "agent-api-key")
+
+    def test_a2a_rejects_wrong_agent_key(self):
+        client, _ = build_client(None)
+        with patch("src.middleware.evo_auth.get_db") as get_db, patch(
+            "src.middleware.evo_auth.agent_service.validate_agent_api_key", AsyncMock(return_value={"valid": False}),
+        ):
+            get_db.return_value = iter([MagicMock()])
+            response = client.post(f"/api/v1/a2a/{AGENT_ID}", headers={"X-API-Key": "wrong"})
+        assert response.status_code == 401
+
     def test_x_api_key_authenticates_on_sync_route(self):
         """AC3: the CRM authenticates agent bots with X-API-Key on /sync/ routes.
 
@@ -222,6 +248,23 @@ class TestAgentApiKeySyncPath:
 
 class TestWebSocketTokenTypes:
     """The WS handshake bypasses the HTTP middleware and authenticates on its own."""
+
+    @pytest.mark.asyncio
+    async def test_ws_local_fallback_checks_signature_expiry_and_algorithm(self):
+        secret = "a" * 64
+        claims = {"sub": "local-user"}
+        with patch("src.api.chat_routes.settings") as settings:
+            settings.JWT_SECRET_KEY = secret
+            settings.JWT_ALGORITHM = "HS256"
+            valid = jwt.encode(claims, secret, algorithm="HS256")
+            assert await get_jwt_token_ws(valid) == claims
+            for invalid in (
+                jwt.encode(claims, "b" * 64, algorithm="HS256"),
+                jwt.encode({**claims, "exp": 1}, secret, algorithm="HS256"),
+                jwt.encode(claims, secret, algorithm="HS512"),
+                "malformed",
+            ):
+                assert await get_jwt_token_ws(invalid) is None
 
     @staticmethod
     def _auth_service(valid_for):
