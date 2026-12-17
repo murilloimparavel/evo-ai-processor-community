@@ -48,7 +48,7 @@ from src.services.adk.mcp_service import MCPService
 from src.utils.schema_utils import json_schema_to_pydantic, validate_output_schema
 from google.adk.models.llm_response import LlmResponse
 from sqlalchemy.orm import Session
-from datetime import datetime
+from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 from .agent_utils import (
     get_sub_agents,
@@ -93,8 +93,8 @@ def get_datetime_in_timezone(timezone_str: Optional[str] = None) -> datetime:
             return datetime.now(tz)
         except Exception as e:
             logger.warning(f"Invalid timezone '{timezone_str}': {e}, using UTC")
-            return datetime.now(ZoneInfo("UTC"))
-    return datetime.now(ZoneInfo("UTC"))
+            return datetime.now(timezone.utc)
+    return datetime.now(timezone.utc)
 
 
 def create_update_current_time_callback(timezone_str: Optional[str] = None):

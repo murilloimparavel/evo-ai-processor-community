@@ -23,7 +23,7 @@ RUN uv venv --python /usr/bin/python3.11 "$VIRTUAL_ENV" && uv pip install --no-c
 
 FROM base AS runtime
 # Compose uses curl for health checks. MCP stdio servers can use npx or Docker CLI.
-RUN apk add --no-cache curl libpq-18 libstdc++
+RUN apk add --no-cache curl libpq-18 libstdc++ tzdata
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
 COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
 COPY --from=docker-cli /usr/local/bin/docker /usr/local/bin/docker
@@ -47,7 +47,7 @@ COPY migrations/ ./migrations/
 COPY alembic.ini ./alembic.ini
 
 # Install the package in editable mode using UV (no deps since they're already installed)
-RUN uv pip install --no-cache -e . --no-deps && uv pip check
+RUN uv pip install --no-cache -e . --no-deps && uv pip check && python -c "from zoneinfo import ZoneInfo; ZoneInfo('UTC'); ZoneInfo('America/Sao_Paulo')"
 
 ENV PORT=8000 \
     HOST=0.0.0.0 \
