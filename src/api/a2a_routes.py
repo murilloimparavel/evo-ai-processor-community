@@ -80,6 +80,7 @@ from src.utils.secret_redaction import redact_secrets
 from src.services.tools_service import tools_service
 from src.services.mcp_server_service import get_mcp_server
 from src.middleware.permissions import RequirePermission
+from src.services.session_write_guard import SessionBusy
 from src.services.a2a_idempotency import (
     claim_or_replay,
     complete as complete_idempotency,
@@ -1347,6 +1348,18 @@ async def handle_message_send(
             content={"jsonrpc": "2.0", "id": request_id, "result": task_response}
         )
 
+    except SessionBusy:
+        if owns_idempotency_record:
+            try:
+                release_idempotency(db, agent_id=agent_id, context_id=str(context_id),
+                                    idempotency_key=str(idempotency_key), fingerprint=fingerprint)
+            except Exception:
+                db.rollback()
+                logger.error("Could not release unstarted busy-session claim")
+        return JSONResponse(status_code=503, content={
+            "jsonrpc": "2.0", "id": request_id,
+            "error": {"code": -32000, "message": "Session is being processed; retry later"},
+        })
     except Exception as e:
         if owns_idempotency_record and not agent_execution_started:
             try:

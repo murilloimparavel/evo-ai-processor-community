@@ -56,6 +56,7 @@ from src.services.session_service import (
     delete_session_metadata,
     get_execution_metrics,
 )
+from src.services.session_write_guard import session_guard_engine as event_lock_engine, session_write_guard, SessionBusy
 from src.services.service_providers import session_service, artifacts_service
 from src.models.models import Session as SessionModel
 from src.schemas.schemas import (
@@ -1467,59 +1468,63 @@ async def create_session_event(
         )
     
     try:
-        # CRM retries can arrive after the processor accepted an event but its
-        # response was lost. A stable invocation_id makes that delivery idempotent.
-        if event_data.invocation_id and any(
-            getattr(existing_event, "invocation_id", None) == event_data.invocation_id
-            for existing_event in (session.events or [])
-        ):
-            logger.info(
-                "Session event already present; treating retry as success "
-                "(session_id=%s, invocation_id=%s)",
-                session_id,
-                event_data.invocation_id,
+        async with session_write_guard(session_id, engine=event_lock_engine):
+            session = await get_session_by_id(session_service, session_id, db=db)
+            # CRM retries can arrive after the processor accepted an event but its
+            # response was lost. A stable invocation_id makes that delivery idempotent.
+            if event_data.invocation_id and any(
+                getattr(existing_event, "invocation_id", None) == event_data.invocation_id
+                for existing_event in (session.events or [])
+            ):
+                logger.info(
+                    "Session event already present; treating retry as success "
+                    "(session_id=%s, invocation_id=%s)",
+                    session_id,
+                    event_data.invocation_id,
+                )
+                return SessionEventResponse(
+                    status="success",
+                    message="Event was already present in the session",
+                    event_id=event_data.invocation_id,
+                    session_id=session_id,
+                )
+
+            # Create event timestamp if not provided
+            event_timestamp = event_data.timestamp if event_data.timestamp else time.time()
+        
+            # Generate invocation_id if not provided
+            invocation_id = event_data.invocation_id or f"event_{int(event_timestamp)}_{uuid.uuid4().hex[:8]}"
+        
+            # Create Content object
+            content = Content(
+                role=event_data.role or "user",
+                parts=[Part(text=event_data.content)]
             )
+        
+            # Create Event object
+            event = Event(
+                invocation_id=invocation_id,
+                author=event_data.author,
+                content=content,
+                timestamp=event_timestamp,
+            )
+        
+            # Append event to session
+            await session_service.append_event(session, event)
+        
+            logger.info(
+                f"✅ Successfully created event {invocation_id} in session {session_id}"
+            )
+        
             return SessionEventResponse(
                 status="success",
-                message="Event was already present in the session",
-                event_id=event_data.invocation_id,
+                message=f"Event created successfully in session {session_id}",
+                event_id=invocation_id,
                 session_id=session_id,
             )
-
-        # Create event timestamp if not provided
-        event_timestamp = event_data.timestamp if event_data.timestamp else time.time()
         
-        # Generate invocation_id if not provided
-        invocation_id = event_data.invocation_id or f"event_{int(event_timestamp)}_{uuid.uuid4().hex[:8]}"
-        
-        # Create Content object
-        content = Content(
-            role=event_data.role or "user",
-            parts=[Part(text=event_data.content)]
-        )
-        
-        # Create Event object
-        event = Event(
-            invocation_id=invocation_id,
-            author=event_data.author,
-            content=content,
-            timestamp=event_timestamp,
-        )
-        
-        # Append event to session
-        await session_service.append_event(session, event)
-        
-        logger.info(
-            f"✅ Successfully created event {invocation_id} in session {session_id}"
-        )
-        
-        return SessionEventResponse(
-            status="success",
-            message=f"Event created successfully in session {session_id}",
-            event_id=invocation_id,
-            session_id=session_id,
-        )
-        
+    except SessionBusy:
+        raise HTTPException(status_code=503, detail="Session is being processed; retry later")
     except Exception as e:
         logger.error(f"❌ Error creating event in session {session_id}: {str(e)}")
         return error_response(
