@@ -44,7 +44,8 @@ def claim_or_replay(
     # number of retained records. Expired rows are also replaced below.
     if uuid.uuid4().int % 100 == 0:
         expired_ids = select(A2AIdempotencyRecord.id).where(
-            A2AIdempotencyRecord.created_at < now - RETENTION
+            A2AIdempotencyRecord.created_at < now - RETENTION,
+            A2AIdempotencyRecord.state == "completed",
         ).limit(1000)
         db.execute(
             delete(A2AIdempotencyRecord)
@@ -86,7 +87,12 @@ def claim_or_replay(
         return "conflict", None
     if record.state == "completed" and record.response is not None:
         return "replay", record.response
-    if record.created_at < now - RETENTION:
+    # An interrupted execution may already have caused external effects.
+    # Keep its evidence even beyond the response-cache retention window.
+    if record.state == "processing" and record.updated_at < now - PROCESSING_LEASE:
+        db.rollback()
+        return "expired", None
+    if record.created_at < now - RETENTION and record.state == "completed":
         db.execute(
             delete(A2AIdempotencyRecord).where(A2AIdempotencyRecord.id == record.id)
         )
@@ -98,12 +104,6 @@ def claim_or_replay(
             idempotency_key=idempotency_key,
             fingerprint=fingerprint,
         )
-
-    if record.updated_at < now - PROCESSING_LEASE:
-        # The prior owner may have completed an external tool immediately
-        # before crashing. Never automatically repeat potentially side-effecting
-        # agent execution after lease expiry; require explicit operator review.
-        return "expired", None
 
     db.rollback()  # Close the read transaction before returning a retryable conflict.
 

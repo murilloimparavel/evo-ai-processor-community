@@ -30,6 +30,7 @@
 from google.adk.sessions import DatabaseSessionService
 from google.adk.memory.base_memory_service import BaseMemoryService
 from google.adk.artifacts.in_memory_artifact_service import InMemoryArtifactService
+from src.services.session_write_guard import session_write_guard
 from src.services.adk.runners.standard_runner import StandardRunner
 from src.services.adk.runners.streaming_runner import StreamingRunner
 from src.services.adk.runners.live_runner import LiveRunner
@@ -52,20 +53,21 @@ async def run_agent(
     user_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Execute a non-streaming agent request."""
-    runner = StandardRunner(db)
-    return await runner.run_agent(
-        agent_id=agent_id,
-        external_id=external_id,
-        message=message,
-        session_service=session_service,
-        artifacts_service=artifacts_service,
-        memory_service=memory_service,
-        session_id=session_id,
-        timeout=timeout,
-        files=files,
-        metadata=metadata,
-        user_id=user_id,
-    )
+    async with session_write_guard(session_id or f"{external_id}_{agent_id}"):
+        runner = StandardRunner(db)
+        return await runner.run_agent(
+            agent_id=agent_id,
+            external_id=external_id,
+            message=message,
+            session_service=session_service,
+            artifacts_service=artifacts_service,
+            memory_service=memory_service,
+            session_id=session_id,
+            timeout=timeout,
+            files=files,
+            metadata=metadata,
+            user_id=user_id,
+        )
 
 
 async def run_agent_stream(
@@ -83,21 +85,22 @@ async def run_agent_stream(
     user_id: Optional[str] = None,
 ) -> AsyncGenerator[str, None]:
     """Execute the agent with streaming of events."""
-    runner = StreamingRunner(db)
-    async for event in runner.run_agent_stream(
-        agent_id=agent_id,
-        external_id=external_id,
-        message=message,
-        session_service=session_service,
-        artifacts_service=artifacts_service,
-        memory_service=memory_service,
-        session_id=session_id,
-        files=files,
-        timeout=timeout,
-        metadata=metadata,
-        user_id=user_id,
-    ):
-        yield event
+    async with session_write_guard(session_id or f"{external_id}_{agent_id}"):
+        runner = StreamingRunner(db)
+        async for event in runner.run_agent_stream(
+            agent_id=agent_id,
+            external_id=external_id,
+            message=message,
+            session_service=session_service,
+            artifacts_service=artifacts_service,
+            memory_service=memory_service,
+            session_id=session_id,
+            files=files,
+            timeout=timeout,
+            metadata=metadata,
+            user_id=user_id,
+        ):
+            yield event
 
 
 async def run_agent_live(
@@ -116,21 +119,22 @@ async def run_agent_live(
     metadata: Optional[Dict[str, Any]] = None,
 ):
     """Execute a live agent session with real-time bidirectional communication."""
-    runner = LiveRunner(db)
-    await runner.run_live_session(
-        websocket=websocket,
-        agent_id=agent_id,
-        external_id=external_id,
-        session_service=session_service,
-        artifacts_service=artifacts_service,
-        memory_service=memory_service,
-        session_id=session_id,
-        is_audio=is_audio,
-        voice_config=voice_config,
-        language_code=language_code,
-        files=files,
-        metadata=metadata,
-    )
+    async with session_write_guard(session_id or f"{external_id}_{agent_id}"):
+        runner = LiveRunner(db)
+        await runner.run_live_session(
+            websocket=websocket,
+            agent_id=agent_id,
+            external_id=external_id,
+            session_service=session_service,
+            artifacts_service=artifacts_service,
+            memory_service=memory_service,
+            session_id=session_id,
+            is_audio=is_audio,
+            voice_config=voice_config,
+            language_code=language_code,
+            files=files,
+            metadata=metadata,
+        )
 
 
 # Backwards compatibility functions - deprecated but maintained

@@ -178,3 +178,17 @@ def test_failure_releases_only_matching_processing_claim():
 
     db.execute.assert_called_once()
     db.commit.assert_called_once()
+
+
+def test_processing_claim_is_preserved_even_after_cache_retention():
+    now = datetime.now(timezone.utc)
+    record = _record(created_at=now - timedelta(days=2), updated_at=now - timedelta(days=2))
+    db = MagicMock()
+    db.execute.return_value.scalar_one_or_none.side_effect = [None, record]
+
+    assert a2a_idempotency.claim_or_replay(
+        db, agent_id=record.agent_id, context_id=record.context_id,
+        idempotency_key=record.idempotency_key, fingerprint=record.request_hash,
+    ) == ("expired", None)
+    db.rollback.assert_called()
+    assert db.execute.call_count == 2
