@@ -31,6 +31,41 @@ MODES_META = {"input": "nothing", "output": "an advice"}
 BUILDERS = [CustomToolBuilder, ToolBuilder]
 
 
+@pytest.mark.parametrize("builder", BUILDERS, ids=lambda b: b.__name__)
+def test_fixed_body_destination_is_hidden_and_cannot_be_overridden(builder):
+    import inspect
+
+    config = {
+        "name": "maintenance",
+        "description": "Send a maintenance message",
+        "method": "POST",
+        "endpoint": "https://example.test/send",
+        "parameters": {"body_params": {
+            "number": {"type": "string", "fixed": True, "default": "maintenance@g.us", "description": "Destination"},
+            "text": {"type": "string", "required": True, "description": "Message"},
+        }},
+        "values": {"number": "maintenance@g.us"},
+    }
+    built = builder()._create_http_tool(config)
+    assert list(inspect.signature(built.func).parameters) == ["text"]
+    assert "maintenance@g.us" not in built.func.__doc__
+    with patch(f"{builder.__module__}.requests.request") as request:
+        request.return_value = MagicMock(status_code=200, json=lambda: {"ok": True})
+        built.func(text="repair", number="other@g.us")
+    assert request.call_args.kwargs["json"] == {"number": "maintenance@g.us", "text": "repair"}
+    assert "number" not in request.call_args.kwargs["params"]
+
+
+@pytest.mark.parametrize("builder", BUILDERS, ids=lambda b: b.__name__)
+def test_fixed_body_requires_default(builder):
+    with pytest.raises(ValueError, match="requires a default"):
+        builder()._create_http_tool({
+            "name": "test", "description": "test", "method": "POST",
+            "endpoint": "https://example.test",
+            "parameters": {"body_params": {"number": {"type": "string", "fixed": True}}},
+        })
+
+
 def _fake_db(result=None, raises: Exception | None = None) -> MagicMock:
     """A Session stand-in whose query(...).filter(...).first() is scripted."""
 

@@ -55,6 +55,17 @@ def strip_modes_meta(values: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     }
 
 
+def fixed_body_values(body_params: Dict[str, Any]) -> Dict[str, Any]:
+    """Resolve server-owned body fields without exposing them as model inputs."""
+    fixed = {}
+    for name, definition in body_params.items():
+        if isinstance(definition, dict) and definition.get("fixed") is True:
+            if "default" not in definition or definition["default"] is None:
+                raise ValueError(f"Fixed body parameter {name} requires a default")
+            fixed[name] = definition["default"]
+    return fixed
+
+
 HTTP_PARAM_TYPES = {
     "string": str,
     "integer": int,
@@ -112,7 +123,7 @@ def configure_http_tool_signature(
                 add_parameter(param, definition)
 
     for param, definition in body_params.items():
-        if isinstance(definition, dict):
+        if isinstance(definition, dict) and definition.get("fixed") is not True:
             add_parameter(param, definition)
 
     func.__signature__ = inspect.Signature(
@@ -166,11 +177,12 @@ class CustomToolBuilder:
         path_params = parameters.get("path_params") or {}
         query_params = parameters.get("query_params") or {}
         body_params = parameters.get("body_params") or {}
+        fixed_values = fixed_body_values(body_params)
 
         def http_tool(**kwargs):
             try:
                 # Combines default values with provided values
-                all_values = {**values, **normalize_http_tool_kwargs(http_tool, kwargs)}
+                all_values = {**values, **normalize_http_tool_kwargs(http_tool, kwargs), **fixed_values}
 
                 # Substitutes placeholders in headers
                 processed_headers = {
@@ -210,7 +222,7 @@ class CustomToolBuilder:
 
                 # Adds default values to query params if they are not present
                 for param, value in values.items():
-                    if param not in query_params_dict and param not in path_params:
+                    if param not in fixed_values and param not in query_params_dict and param not in path_params:
                         query_params_dict[param] = value
 
                 body_data = {}
@@ -281,15 +293,19 @@ class CustomToolBuilder:
 
         # Adds body parameters
         for param, param_config in body_params.items():
+            if param in fixed_values:
+                continue
             required = "Required" if param_config.get("required", False) else "Optional"
             param_docs.append(
-                f"{param} ({param_config['type']}, {required}): {param_config['description']}"
+                f"{param} ({param_config.get('type', 'string')}, {required}): {param_config.get('description', '')}"
             )
 
         # Adds default values
         if values:
             param_docs.append("\nDefault values:")
             for param, value in values.items():
+                if param in fixed_values:
+                    continue
                 param_docs.append(f"{param}: {value}")
 
         http_tool.__doc__ = f"""

@@ -37,6 +37,7 @@ from src.utils.logger import setup_logger
 from src.services.adk.custom_tools import (
     CustomToolBuilder,
     configure_http_tool_signature,
+    fixed_body_values,
     configured_param_value,
     is_input_param_definition,
     normalize_http_tool_kwargs,
@@ -66,11 +67,12 @@ class ToolBuilder:
         path_params = parameters.get("path_params") or {}
         query_params = parameters.get("query_params") or {}
         body_params = parameters.get("body_params") or {}
+        fixed_values = fixed_body_values(body_params)
 
         def http_tool(**kwargs):
             try:
                 # Combines default values with provided values
-                all_values = {**values, **normalize_http_tool_kwargs(http_tool, kwargs)}
+                all_values = {**values, **normalize_http_tool_kwargs(http_tool, kwargs), **fixed_values}
 
                 # Substitutes placeholders in headers
                 processed_headers = {
@@ -110,7 +112,7 @@ class ToolBuilder:
 
                 # Adds default values to query params if they are not present
                 for param, value in values.items():
-                    if param not in query_params_dict and param not in path_params:
+                    if param not in fixed_values and param not in query_params_dict and param not in path_params:
                         query_params_dict[param] = value
 
                 # Check body type from parameters
@@ -219,15 +221,19 @@ class ToolBuilder:
 
         # Adds body parameters
         for param, param_config in body_params.items():
+            if param in fixed_values:
+                continue
             required = "Required" if param_config.get("required", False) else "Optional"
             param_docs.append(
-                f"{param} ({param_config['type']}, {required}): {param_config['description']}"
+                f"{param} ({param_config.get('type', 'string')}, {required}): {param_config.get('description', '')}"
             )
 
         # Adds default values
         if values:
             param_docs.append("\nDefault values:")
             for param, value in values.items():
+                if param in fixed_values:
+                    continue
                 param_docs.append(f"{param}: {value}")
 
         http_tool.__doc__ = f"""
