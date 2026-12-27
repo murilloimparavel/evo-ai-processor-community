@@ -29,6 +29,7 @@
 
 from fastapi import Request
 import uuid
+import json
 from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.types import ASGIApp
@@ -53,6 +54,24 @@ class EvoAuthMiddleware(BaseHTTPMiddleware):
     def __init__(self, app: ASGIApp):
         super().__init__(app)
         logger.info("EvoAuth middleware initialized")
+
+    @staticmethod
+    def _credential_label(token_type=None):
+        if token_type == "x_api_key":
+            return "x_api_key"
+        if token_type == "api_access_token":
+            return "api_access_token"
+        if token_type == "bearer":
+            return "bearer"
+        return "none" if not token_type else "other"
+
+    def _log_auth_event(self, status_code, reason, token_type=None):
+        logger.warning(json.dumps({
+            "event": "sofia.processor",
+            "status": int(status_code),
+            "reason": reason,
+            "credential_type": self._credential_label(token_type),
+        }, sort_keys=True, separators=(",", ":")))
     
     async def dispatch(self, request: Request, call_next):
         # Skip OPTIONS requests (CORS preflight)
@@ -115,11 +134,13 @@ class EvoAuthMiddleware(BaseHTTPMiddleware):
             try:
                 result = await agent_service.validate_agent_api_key(db, match.group(1), api_key)
             except Exception as error:
+                self._log_auth_event(503, "agent_api_key_validation_unavailable", "x_api_key")
                 logger.warning('Agent API key validation unavailable: %s', type(error).__name__)
                 return self._service_unavailable_response('Agent authentication unavailable')
             finally:
                 db.close()
             if not result or not result.get('valid'):
+                self._log_auth_event(401, "invalid_agent_api_key", "x_api_key")
                 return self._unauthorized_response('Invalid agent API key')
             context = {'agent_id': result['agent_id'], 'agent_name': result['agent_name'],
                        'is_agent_bot': True, 'token_info': {'access_token': api_key, 'type': 'agent_api_key'}}
@@ -129,6 +150,7 @@ class EvoAuthMiddleware(BaseHTTPMiddleware):
 
         token, token_type = self._extract_token(request)
         if not token:
+            self._log_auth_event(401, "missing_credential")
             return self._unauthorized_response("No authentication token provided")
 
         # Validate with auth service
@@ -175,6 +197,7 @@ class EvoAuthMiddleware(BaseHTTPMiddleware):
                     finally:
                         db.close()
                 
+                self._log_auth_event(401, "invalid_or_expired_token", token_type)
                 return self._unauthorized_response("Invalid or expired token")
             
             # Detect if this is an Agent API Key
@@ -203,6 +226,7 @@ class EvoAuthMiddleware(BaseHTTPMiddleware):
                     )
 
                     if not validation_result or not validation_result.get("valid"):
+                        self._log_auth_event(401, "invalid_agent_api_key", token_type)
                         logger.warning(
                             f"EvoAuth: Invalid Agent Bot API key for agent {agent_id}"
                         )
@@ -278,12 +302,16 @@ class EvoAuthMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
             
         except AuthenticationError as e:
+            self._log_auth_event(401, "authentication_rejected", token_type)
             return self._unauthorized_response(str(e))
         except NetworkError as e:
+            self._log_auth_event(503, "auth_network_error", token_type)
             return self._service_unavailable_response(str(e))
         except ServiceUnavailableError as e:
+            self._log_auth_event(503, "auth_service_unavailable", token_type)
             return self._service_unavailable_response(str(e))
         except Exception as e:
+            self._log_auth_event(503, "auth_unexpected_error", token_type)
             logger.error(
                 f"Unexpected error in EvoAuth middleware: {type(e).__name__}: {e}",
                 exc_info=True,

@@ -2,6 +2,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
+import hashlib
 from unittest.mock import MagicMock
 
 from src.models.models import A2AIdempotencyRecord
@@ -14,6 +15,18 @@ _module_spec = spec_from_file_location(
 )
 a2a_idempotency = module_from_spec(_module_spec)
 _module_spec.loader.exec_module(a2a_idempotency)
+
+
+def test_processor_event_uses_only_hashed_batch_reference(caplog):
+    from src.api.a2a_routes import _log_processor_http_event
+
+    _log_processor_http_event(409, "idempotency_in_progress", "message-1")
+    event = "\n".join(record.message for record in caplog.records)
+
+    assert '"status":409' in event
+    assert '"reason":"idempotency_in_progress"' in event
+    assert hashlib.sha256(b"message-1").hexdigest()[:24] in event
+    assert "message-1" not in event
 
 
 def _record(*, request_hash="hash", state="processing", created_at=None, updated_at=None, response=None):

@@ -145,7 +145,7 @@ class TestMiddlewareTokenTypes:
         assert response.status_code == 200
         assert response.json()["token_info"]["type"] == "bearer"
 
-    def test_invalid_token_is_unauthorized(self):
+    def test_invalid_token_is_unauthorized(self, caplog):
         client, auth_service = build_client(None)
 
         with patch("src.middleware.evo_auth.get_auth_service", return_value=auth_service), patch(
@@ -161,6 +161,10 @@ class TestMiddlewareTokenTypes:
             )
 
         assert response.status_code == 401
+        event = "\n".join(record.message for record in caplog.records)
+        assert '"reason":"invalid_or_expired_token"' in event
+        assert '"credential_type":"api_access_token"' in event
+        assert "bogus" not in event
 
 
 class TestAgentApiKeyPath:
@@ -202,7 +206,7 @@ class TestAgentApiKeySyncPath:
         assert response.json()["agent_id"] == AGENT_ID
         assert validate.await_args.args[1:] == (AGENT_ID, "agent-api-key")
 
-    def test_a2a_rejects_wrong_agent_key(self):
+    def test_a2a_rejects_wrong_agent_key(self, caplog):
         client, _ = build_client(None)
         with patch("src.middleware.evo_auth.get_db") as get_db, patch(
             "src.middleware.evo_auth.agent_service.validate_agent_api_key", AsyncMock(return_value={"valid": False}),
@@ -210,6 +214,10 @@ class TestAgentApiKeySyncPath:
             get_db.return_value = iter([MagicMock()])
             response = client.post(f"/api/v1/a2a/{AGENT_ID}", headers={"X-API-Key": "wrong"})
         assert response.status_code == 401
+        event = "\n".join(record.message for record in caplog.records)
+        assert '"reason":"invalid_agent_api_key"' in event
+        assert '"credential_type":"x_api_key"' in event
+        assert "wrong" not in event
 
     def test_x_api_key_authenticates_on_sync_route(self):
         """AC3: the CRM authenticates agent bots with X-API-Key on /sync/ routes.
@@ -359,3 +367,18 @@ class TestMiddlewareErrorReporting:
         assert response.status_code == 503
         logger.error.assert_called_once()
         assert logger.error.call_args.kwargs.get("exc_info") is True
+
+
+def test_agent_validation_outage_is_not_invalid_credentials(caplog):
+    client, _ = build_client(None)
+    with patch("src.middleware.evo_auth.get_db") as get_db, patch(
+        "src.middleware.evo_auth.agent_service.validate_agent_api_key",
+        AsyncMock(side_effect=RuntimeError("private-marker")),
+    ):
+        get_db.return_value = iter([MagicMock()])
+        response = client.post(f"/api/v1/a2a/{AGENT_ID}", headers={"X-API-Key": "synthetic-key"})
+    assert response.status_code == 503
+    events = [record.message for record in caplog.records if "sofia.processor" in record.message]
+    assert len(events) == 1
+    assert '"reason":"agent_api_key_validation_unavailable"' in events[0]
+    assert "private-marker" not in events[0] and "synthetic-key" not in events[0]

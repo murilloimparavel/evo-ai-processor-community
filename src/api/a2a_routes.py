@@ -51,6 +51,7 @@ Features:
 import uuid
 import json
 import base64
+import hashlib
 import httpx
 from datetime import datetime
 from typing import Dict, Any, List, Optional, Union
@@ -89,6 +90,14 @@ from src.services.a2a_idempotency import (
 )
 
 logger = setup_logger(__name__)
+
+
+def _log_processor_http_event(status_code: int, reason: str, message_id=None) -> None:
+    """Emit a bounded, content-free event for A2A conflict/unavailable paths."""
+    event = {"event": "sofia.processor", "status": int(status_code), "reason": reason}
+    if isinstance(message_id, str) and message_id:
+        event["batch_ref"] = hashlib.sha256(message_id.encode("utf-8")).hexdigest()[:24]
+    logger.warning(json.dumps(event, sort_keys=True, separators=(",", ":")))
 
 router = APIRouter(
     prefix="/a2a",
@@ -1131,6 +1140,8 @@ async def handle_message_send(
             )
         except Exception as error:
             db.rollback()
+            _log_processor_http_event(status.HTTP_503_SERVICE_UNAVAILABLE,
+                                      "idempotency_storage_unavailable", idempotency_key)
             logger.error(
                 "A2A idempotency storage unavailable; refusing unprotected execution "
                 f"(agent={agent_id}, context={context_id}, error={type(error).__name__})"
@@ -1155,6 +1166,8 @@ async def handle_message_send(
                 content={"jsonrpc": "2.0", "id": request_id, "result": cached_response}
             )
         if claim_state == "conflict":
+            _log_processor_http_event(status.HTTP_409_CONFLICT,
+                                      "idempotency_payload_mismatch", idempotency_key)
             return error_response(
                 request=request,
                 code=map_status_to_error_code(status.HTTP_409_CONFLICT),
@@ -1166,6 +1179,8 @@ async def handle_message_send(
                 }},
             )
         if claim_state == "in_progress":
+            _log_processor_http_event(status.HTTP_409_CONFLICT,
+                                      "idempotency_in_progress", idempotency_key)
             return error_response(
                 request=request,
                 code=map_status_to_error_code(status.HTTP_409_CONFLICT),
@@ -1177,6 +1192,8 @@ async def handle_message_send(
                 }},
             )
         if claim_state == "expired":
+            _log_processor_http_event(status.HTTP_409_CONFLICT,
+                                      "idempotency_expired", idempotency_key)
             return error_response(
                 request=request,
                 code=map_status_to_error_code(status.HTTP_409_CONFLICT),
@@ -1188,6 +1205,8 @@ async def handle_message_send(
                 }},
             )
         if claim_state != "owner":
+            _log_processor_http_event(status.HTTP_503_SERVICE_UNAVAILABLE,
+                                      "idempotency_state_unknown", idempotency_key)
             logger.error(
                 f"Unexpected A2A idempotency state {claim_state!r}; refusing execution "
                 f"(agent={agent_id}, context={context_id})"
@@ -1349,6 +1368,8 @@ async def handle_message_send(
         )
 
     except SessionBusy:
+        _log_processor_http_event(status.HTTP_503_SERVICE_UNAVAILABLE,
+                                  "session_busy", idempotency_key)
         if owns_idempotency_record:
             try:
                 release_idempotency(db, agent_id=agent_id, context_id=str(context_id),
