@@ -349,8 +349,13 @@ class ToolBuilder:
                 if transfer_to_human_enabled:
                     # Get transfer_rules from agent config
                     transfer_rules = agent_config.get("transfer_rules", [])
+                    # Queue-only handoff is selected from trusted agent config,
+                    # never from model supplied tool arguments.
+                    agent_identity = str(agent_config.get("_runtime_agent_name", "")).lower()
+                    queue_only_handoff = agent_identity.endswith("_crcn")
                     transfer_tool = create_transfer_to_human_tool(
-                        transfer_rules=transfer_rules if isinstance(transfer_rules, list) else []
+                        transfer_rules=transfer_rules if isinstance(transfer_rules, list) else [],
+                        queue_only=queue_only_handoff,
                     )
                     self.tools.append(transfer_tool)
                     logger.info(

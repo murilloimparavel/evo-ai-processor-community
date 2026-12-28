@@ -159,6 +159,36 @@ def _event_has_successful_terminal_handoff(event_dict: Dict[str, Any]) -> bool:
     return False
 
 
+def _event_has_queue_result(event_dict: Dict[str, Any], *, failed: bool = False) -> bool:
+    """Recognize only an explicitly confirmed queue-only transfer result."""
+    content = event_dict.get("content")
+    parts = content.get("parts", []) if isinstance(content, dict) else []
+    for part in parts:
+        function_response = part.get("function_response") if isinstance(part, dict) else None
+        if not isinstance(function_response, dict) or function_response.get("name") != "transfer_to_human":
+            continue
+        response = function_response.get("response")
+        if failed and isinstance(response, dict) and response.get("queue_only") is True and response.get("status") == "error":
+            return True
+        if (
+            isinstance(response, dict)
+            and response.get("status") == "success"
+            and response.get("terminal_handoff") is True
+            and response.get("queue_only") is True
+            and not failed
+        ):
+            return True
+    return False
+
+
+def _queue_reply(text: str, confirmed: bool, failed: bool) -> str:
+    if confirmed:
+        return "Sua conversa entrou na fila de atendimento humano."
+    if failed:
+        return "Não consegui encaminhar sua conversa para a fila de atendimento humano agora."
+    return text
+
+
 def _apply_inactivity_action_reply(
     reply: str,
     metadata: Optional[Dict[str, Any]],
@@ -536,6 +566,8 @@ class StandardRunner:
             final_response_text = ""
             message_history = []
             terminal_handoff = False
+            queue_handoff = False
+            queue_failed = False
 
             try:
                 total_prompt_tokens = 0
@@ -572,6 +604,8 @@ class StandardRunner:
                         # Carry a trusted terminal-handoff signal only when the
                         # CRM transfer tool itself returned a successful result.
                         terminal_handoff = terminal_handoff or _event_has_successful_terminal_handoff(event_dict)
+                        queue_handoff = queue_handoff or _event_has_queue_result(event_dict)
+                        queue_failed = queue_failed or _event_has_queue_result(event_dict, failed=True)
                         
                         # Save event to memory individually (FIFO)
                         if memory_service and hasattr(memory_service, "add_event_to_memory"):
@@ -662,6 +696,7 @@ class StandardRunner:
                 final_response_text = _apply_inactivity_action_reply(
                     final_response_text, metadata, terminal_handoff
                 )
+                final_response_text = _queue_reply(final_response_text, queue_handoff, queue_failed)
 
                 try:
                     if not hasattr(root_agent, "model"):

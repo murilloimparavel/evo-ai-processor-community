@@ -7,6 +7,7 @@ from src.services.adk.tools.evo_crm.transfer_to_human import (
 )
 from src.services.adk.runners.standard_runner import (
     _event_has_successful_terminal_handoff,
+    _event_has_queue_result,
 )
 
 
@@ -47,14 +48,84 @@ def test_transfer_confirmation_requires_open_status_and_matching_destination():
     assert not _transfer_confirmed({"success": True}, "agent-1", None)
 
 
+def test_queue_transfer_confirmation_requires_explicit_null_assignments():
+    from src.services.adk.tools.evo_crm.transfer_to_human import _queue_transfer_confirmed
+
+    assert _queue_transfer_confirmed({"data": {"status": "open", "assignee_id": None, "team_id": None}})
+    assert not _queue_transfer_confirmed({"data": {"status": "open", "assignee_id": None}})
+    assert not _queue_transfer_confirmed({"data": {"status": "open", "assignee_id": None, "team_id": "team-1"}})
+    assert not _queue_transfer_confirmed({"data": {"status": "pending", "assignee_id": None, "team_id": None}})
+    assert not _queue_transfer_confirmed({"status": "open", "assignee_id": None, "team_id": None})
+
+
+@pytest.mark.asyncio
+async def test_queue_only_handoff_posts_only_queue_toggle_and_uses_session_id(monkeypatch):
+    from types import SimpleNamespace
+
+    class QueueClient:
+        def __init__(self):
+            self.calls = []
+
+        async def get(self, endpoint):
+            self.calls.append(("GET", endpoint))
+            return {"status": "pending", "assignee_id": None, "team_id": None}
+
+        async def post(self, endpoint, json_data):
+            self.calls.append(("POST", endpoint, json_data))
+            return {"data": {"status": "open", "assignee_id": None, "team_id": None}}
+
+    client = QueueClient()
+    monkeypatch.setattr(transfer_module, "EvoCrmClient", lambda: client)
+    tool = transfer_module.create_transfer_to_human_tool(queue_only=True)
+    result = await tool.func(
+        conversation_id="model-generated-id",
+        assignee_id="model-agent-id",
+        tool_context=SimpleNamespace(state={"evoai_crm_data": {"conversation_id": "session-conversation"}}),
+    )
+
+    assert result["status"] == "success"
+    assert client.calls == [
+        ("GET", "/conversations/session-conversation"),
+        (
+            "POST",
+            "/conversations/session-conversation/toggle_status",
+            {"status": "open", "bot_handoff": True, "queue_only": True},
+        ),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_queue_only_handoff_rejects_unconfirmed_success(monkeypatch):
+    from types import SimpleNamespace
+
+    class QueueClient:
+        async def get(self, endpoint):
+            return {"status": "pending", "assignee_id": None, "team_id": None}
+
+        async def post(self, endpoint, json_data):
+            return {"data": {"status": "open", "assignee_id": None}}
+
+    monkeypatch.setattr(transfer_module, "EvoCrmClient", QueueClient)
+    tool = transfer_module.create_transfer_to_human_tool(queue_only=True)
+    result = await tool.func(
+        conversation_id="generated",
+        tool_context=SimpleNamespace(state={"conversation_id": "session-conversation"}),
+    )
+    assert result["status"] == "error"
+
+
 @pytest.mark.asyncio
 async def test_transfer_posts_atomic_handoff_and_does_not_report_uncertain_success(monkeypatch):
     class StubClient:
         def __init__(self):
             self.calls = []
 
+        async def get(self, endpoint):
+            self.calls.append(("GET", endpoint))
+            return {"status": "pending", "assignee_id": None, "team_id": None}
+
         async def post(self, endpoint, json_data):
-            self.calls.append((endpoint, json_data))
+            self.calls.append(("POST", endpoint, json_data))
             if endpoint.endswith("/assignments"):
                 return {"name": "Human"}
             return {"data": {"status": "open", "assignee_id": "agent-1"}}
@@ -66,8 +137,10 @@ async def test_transfer_posts_atomic_handoff_and_does_not_report_uncertain_succe
 
     assert result["status"] == "success"
     assert stub.calls == [
-        ("/conversations/conversation-1/assignments", {"assignee_id": "agent-1", "bot_handoff": True}),
+        ("GET", "/conversations/conversation-1"),
+        ("POST", "/conversations/conversation-1/assignments", {"assignee_id": "agent-1", "bot_handoff": True, "open_on_assignment": True}),
         (
+            "POST",
             "/conversations/conversation-1/toggle_status",
             {"status": "open", "bot_handoff": True, "assignee_id": "agent-1"},
         ),
@@ -81,6 +154,50 @@ async def test_transfer_posts_atomic_handoff_and_does_not_report_uncertain_succe
     stub.post = uncertain_response
     result = await tool.func(conversation_id="conversation-1", assignee_id="agent-1")
     assert result["status"] == "error"
+
+
+@pytest.mark.asyncio
+async def test_transfer_preserves_existing_human_assignment(monkeypatch):
+    calls = []
+
+    class Client:
+        async def get(self, endpoint):
+            calls.append(("GET", endpoint))
+            return {"status": "open", "assignee_id": "agent-existing", "team_id": None}
+
+        async def post(self, endpoint, json_data):
+            calls.append(("POST", endpoint, json_data))
+            raise AssertionError("An existing human assignment must not be replaced")
+
+    monkeypatch.setattr(transfer_module, "EvoCrmClient", Client)
+    tool = transfer_module.create_transfer_to_human_tool()
+    result = await tool.func(conversation_id="conversation-1", team_id="support")
+
+    assert result["status"] == "error"
+    assert result["assignee_id"] == "agent-existing"
+    assert calls == [("GET", "/conversations/conversation-1")]
+
+
+@pytest.mark.asyncio
+async def test_transfer_deduplicates_open_conversation_at_requested_destination(monkeypatch):
+    calls = []
+
+    class Client:
+        async def get(self, endpoint):
+            calls.append(("GET", endpoint))
+            return {"data": {"status": "open", "assignee_id": "agent-1"}}
+
+        async def post(self, endpoint, json_data):
+            calls.append(("POST", endpoint, json_data))
+            raise AssertionError("A confirmed handoff must not be posted again")
+
+    monkeypatch.setattr(transfer_module, "EvoCrmClient", Client)
+    tool = transfer_module.create_transfer_to_human_tool()
+    result = await tool.func(conversation_id="conversation-1", assignee_id="agent-1")
+
+    assert result["status"] == "success"
+    assert result["terminal_handoff"] is True
+    assert calls == [("GET", "/conversations/conversation-1")]
 
 
 def test_handoff_marker_requires_successful_transfer_tool_result():
@@ -100,6 +217,18 @@ def test_handoff_marker_requires_successful_transfer_tool_result():
         }
     }
     assert _event_has_successful_terminal_handoff(event)
+
+
+def test_queue_confirmation_requires_verified_queue_only_result():
+    event = {
+        "content": {"parts": [{"function_response": {
+            "name": "transfer_to_human",
+            "response": {"status": "success", "terminal_handoff": True, "queue_only": True},
+        }}]},
+    }
+    assert _event_has_queue_result(event)
+    event["content"]["parts"][0]["function_response"]["response"]["queue_only"] = False
+    assert not _event_has_queue_result(event)
 
 
 def test_handoff_marker_ignores_failed_or_unrelated_tool_results():
@@ -139,6 +268,10 @@ async def test_status_failure_never_promises_human_transfer(monkeypatch):
     calls = []
 
     class Client:
+        async def get(self, endpoint):
+            calls.append(endpoint)
+            return {"status": "pending"}
+
         async def post(self, endpoint, json_data):
             calls.append(endpoint)
             if endpoint.endswith("/toggle_status"):
@@ -150,4 +283,37 @@ async def test_status_failure_never_promises_human_transfer(monkeypatch):
     result = await tool.func(conversation_id="test", team_id="support")
     assert result["status"] == "error"
     assert not result.get("terminal_handoff")
-    assert len(calls) == 2
+    assert len(calls) == 3
+
+
+@pytest.mark.asyncio
+async def test_adk_requires_session_binding_and_never_uses_another_conversation(monkeypatch):
+    from types import SimpleNamespace
+
+    calls = []
+
+    class Client:
+        async def get(self, endpoint):
+            calls.append(endpoint)
+            return {"data": {"status": "resolved", "team_id": None}}
+
+        async def post(self, endpoint, json_data):
+            pytest.fail("Closed or unbound conversation must not be changed")
+
+    monkeypatch.setattr(transfer_module, "EvoCrmClient", Client)
+    tool = transfer_module.create_transfer_to_human_tool([{"target_type": "team", "target_id": "support"}])
+    for state in ({}, {"conversation_id": None}, {"evoai_crm_data": {"conversation_id": "bound"}}):
+        result = await tool.func(conversation_id="generated", tool_context=SimpleNamespace(state=state))
+        assert result["status"] == "error"
+    assert calls == ["/conversations/bound"]
+
+
+def test_queue_copy_requires_a_verified_result():
+    from src.services.adk.runners.standard_runner import _queue_reply
+    payload = {"status": "error", "queue_only": True}
+    event = {"content": {"parts": [{"function_response": {"name": "transfer_to_human", "response": payload}}]}}
+    assert _event_has_queue_result(event, failed=True)
+    assert not _event_has_queue_result(event)
+    assert _queue_reply("Já assumiram", False, True).startswith("Não consegui encaminhar")
+    assert _queue_reply("Retornaremos", True, False) == "Sua conversa entrou na fila de atendimento humano."
+    assert _queue_reply("normal", False, False) == "normal"

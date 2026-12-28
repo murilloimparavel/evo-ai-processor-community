@@ -44,7 +44,7 @@ def _extract_conversation_id_from_metadata(tool_context: Optional[ToolContext]) 
     
     # Try direct keys
     for key in ["conversation_id", "conversationId"]:
-        if key in state:
+        if state.get(key):
             return str(state[key])
     
     return None
@@ -88,7 +88,11 @@ def _conversation_from_response(response: Any) -> Optional[Dict[str, Any]]:
     """Return a conversation object from supported CRM response envelopes."""
     if not isinstance(response, dict):
         return None
-    if "status" in response and ("assignee_id" in response or "team_id" in response):
+    if "status" in response and (
+        "assignee_id" in response
+        or "team_id" in response
+        or response.get("status") in ("open", "pending", "resolved", "closed")
+    ):
         return response
     for key in ("data", "conversation", "payload"):
         nested = response.get(key)
@@ -103,13 +107,33 @@ def _transfer_confirmed(response: Any, assignee_id: Optional[str], team_id: Opti
     conversation = _conversation_from_response(response)
     if not conversation or conversation.get("status") != "open":
         return False
+    return _existing_destination_matches(conversation, assignee_id, team_id)
+
+
+def _queue_transfer_confirmed(response: Any) -> bool:
+    conversation = response.get("data") if isinstance(response, dict) else None
+    return bool(
+        isinstance(conversation, dict)
+        and conversation.get("status") == "open"
+        and "assignee_id" in conversation
+        and conversation["assignee_id"] is None
+        and "team_id" in conversation
+        and conversation["team_id"] is None
+    )
+
+
+def _existing_destination_matches(
+    conversation: Dict[str, Any], assignee_id: Optional[str], team_id: Optional[str]
+) -> bool:
+    """Whether the CRM's current assignment is exactly the requested destination."""
     if assignee_id:
-        return str(conversation.get("assignee_id")) == str(assignee_id)
-    return bool(team_id) and str(conversation.get("team_id")) == str(team_id)
+        return conversation.get("assignee_id") is not None and str(conversation["assignee_id"]) == str(assignee_id)
+    return bool(team_id) and conversation.get("team_id") is not None and str(conversation["team_id"]) == str(team_id)
 
 
 def create_transfer_to_human_tool(
-    transfer_rules: Optional[List[Dict[str, Any]]] = None
+    transfer_rules: Optional[List[Dict[str, Any]]] = None,
+    queue_only: bool = False,
 ) -> FunctionTool:
     """Create the transfer_to_human tool for transferring conversations to human agents.
 
@@ -120,6 +144,7 @@ def create_transfer_to_human_tool(
         transfer_rules: Optional list of transfer rules from agent config.
                        Rules use target_type/target_id. Legacy transferTo/userId/teamId
                        is accepted temporarily for existing agents.
+        queue_only: Open the conversation in the human queue without assigning an agent or team.
     """
     
     client = EvoCrmClient()
@@ -169,20 +194,65 @@ def create_transfer_to_human_tool(
             }
         """
         try:
-            # Extract conversation_id from metadata if not provided
-            effective_conversation_id = conversation_id
-            if not effective_conversation_id and tool_context:
-                effective_conversation_id = _extract_conversation_id_from_metadata(tool_context)
-                if effective_conversation_id:
-                    logger.info(f"Extracted conversation_id from metadata: {effective_conversation_id}")
-            
+            # In ADK the session, not a generated argument, owns the conversation.
+            effective_conversation_id = (
+                _extract_conversation_id_from_metadata(tool_context)
+                if tool_context is not None or queue_only else conversation_id
+            )
+
             # Validate required parameters
             if not effective_conversation_id:
                 return {
-                    "status": "error",
-                    "message": "conversation_id is required. It should be automatically extracted from the conversation context, but if not available, please provide it explicitly.",
+                    "status": "error", "queue_only": queue_only,
+                    "message": "CRM conversation context is required. Do not infer a conversation ID or claim a transfer.",
                     "conversation_id": None,
                 }
+
+            if queue_only:
+                try:
+                    current_response = await client.get(
+                        endpoint=f"/conversations/{effective_conversation_id}"
+                    )
+                    current_conversation = _conversation_from_response(current_response)
+                    if not current_conversation or current_conversation.get("status") not in ("pending", "open"):
+                        return {
+                            "status": "error", "queue_only": queue_only,
+                            "message": "CRM could not confirm the current conversation status.",
+                            "conversation_id": effective_conversation_id,
+                        }
+                    if current_conversation.get("assignee_id") or current_conversation.get("team_id"):
+                        return {
+                            "status": "error", "queue_only": queue_only,
+                            "message": "Conversation already has a human or team assignment.",
+                            "conversation_id": effective_conversation_id,
+                            "assignee_id": current_conversation.get("assignee_id"),
+                            "team_id": current_conversation.get("team_id"),
+                        }
+                    status_response = await client.post(
+                        endpoint=f"/conversations/{effective_conversation_id}/toggle_status",
+                        json_data={"status": "open", "bot_handoff": True, "queue_only": True},
+                    )
+                    if not _queue_transfer_confirmed(status_response):
+                        return {
+                            "status": "error", "queue_only": queue_only,
+                            "message": "CRM did not confirm the conversation open and unassigned in the human queue.",
+                            "conversation_id": effective_conversation_id,
+                        }
+                    return {
+                        "status": "success",
+                        "message": "Conversation transferred to the human queue.",
+                        "conversation_id": effective_conversation_id,
+                        "assignee_id": None,
+                        "team_id": None,
+                        "terminal_handoff": True,
+                        "queue_only": True,
+                    }
+                except Exception:
+                    return {
+                        "status": "error", "queue_only": queue_only,
+                        "message": "Could not verify queue entry.",
+                        "conversation_id": effective_conversation_id,
+                    }
             
             # Get transfer_rules from tool context if not provided during tool creation
             available_transfer_rules = default_transfer_rules
@@ -260,7 +330,7 @@ def create_transfer_to_human_tool(
             )
             
             # Prepare request body
-            request_body: Dict[str, Any] = {"bot_handoff": True}
+            request_body: Dict[str, Any] = {"bot_handoff": True, "open_on_assignment": True}
             
             if effective_assignee_id:
                 request_body["assignee_id"] = effective_assignee_id
@@ -272,6 +342,42 @@ def create_transfer_to_human_tool(
             endpoint = f"/conversations/{effective_conversation_id}/assignments"
             
             try:
+                current_response = await client.get(
+                    endpoint=f"/conversations/{effective_conversation_id}"
+                )
+                current_conversation = _conversation_from_response(current_response)
+                if not current_conversation or current_conversation.get("status") not in ("pending", "open"):
+                    return {
+                        "status": "error",
+                        "message": "CRM could not confirm the current conversation status and assignment.",
+                        "conversation_id": effective_conversation_id,
+                    }
+
+                current_assignee_id = current_conversation.get("assignee_id")
+                current_team_id = current_conversation.get("team_id")
+                has_current_destination = bool(current_assignee_id or current_team_id)
+                destination_matches = _existing_destination_matches(
+                    current_conversation, effective_assignee_id, effective_team_id
+                )
+                if has_current_destination and not destination_matches:
+                    return {
+                        "status": "error",
+                        "message": "Conversation already has a different human or team assignment. Existing assignment was preserved.",
+                        "conversation_id": effective_conversation_id,
+                        "assignee_id": current_assignee_id,
+                        "team_id": current_team_id,
+                    }
+                if current_conversation.get("status") == "open" and destination_matches:
+                    return {
+                        "status": "success",
+                        "message": "Conversation is already open and assigned to the requested destination.",
+                        "conversation_id": effective_conversation_id,
+                        "assignee_id": effective_assignee_id,
+                        "team_id": effective_team_id,
+                        "terminal_handoff": True,
+                        "reason": reason,
+                    }
+
                 response = await client.post(
                     endpoint=endpoint,
                     json_data=request_body,
@@ -406,4 +512,9 @@ def create_transfer_to_human_tool(
         Dictionary with transfer status and details
     """
     
+    if queue_only:
+        transfer_to_human.__doc__ = (
+            "Place the current conversation in the shared human queue. Provide only the reason. "
+            "Do not select any agent, route or team. Wait for confirmation before announcing queue entry."
+        )
     return FunctionTool(func=transfer_to_human)

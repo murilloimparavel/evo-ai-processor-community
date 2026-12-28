@@ -466,6 +466,7 @@ class LlmAgentBuilder:
             row_config.setdefault("connected", True)
             existing_integrations.setdefault(provider, row_config)
         merged_config["integrations"] = existing_integrations
+        merged_config["_runtime_agent_name"] = agent.name
 
         # Get custom tools from the configuration
         custom_tools = []
@@ -715,7 +716,13 @@ class LlmAgentBuilder:
         allow_manage_labels = agent.config.get("allow_manage_labels", False)
         allow_product_sales = agent.config.get("allow_product_sales", False)
 
-        if transfer_to_human_enabled:
+        if transfer_to_human_enabled and str(agent.name).lower().endswith("_crcn"):
+            crm_tools_instructions.append(
+                "Use transfer_to_human to place this conversation in the shared human queue. "
+                "Never choose an agent or team. Confirm queue entry only after success. "
+                "Do not promise a callback or response time."
+            )
+        elif transfer_to_human_enabled:
             transfer_rules = agent.config.get("transfer_rules", [])
             if transfer_rules:
                 rules_text = []
