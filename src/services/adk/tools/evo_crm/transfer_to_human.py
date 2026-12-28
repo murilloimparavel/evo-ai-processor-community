@@ -84,6 +84,30 @@ def _resolve_transfer_target(rule: Dict[str, Any]) -> tuple[Optional[str], Optio
     return None, None
 
 
+def _conversation_from_response(response: Any) -> Optional[Dict[str, Any]]:
+    """Return a conversation object from supported CRM response envelopes."""
+    if not isinstance(response, dict):
+        return None
+    if "status" in response and ("assignee_id" in response or "team_id" in response):
+        return response
+    for key in ("data", "conversation", "payload"):
+        nested = response.get(key)
+        if isinstance(nested, dict):
+            conversation = _conversation_from_response(nested)
+            if conversation is not None:
+                return conversation
+    return None
+
+
+def _transfer_confirmed(response: Any, assignee_id: Optional[str], team_id: Optional[str]) -> bool:
+    conversation = _conversation_from_response(response)
+    if not conversation or conversation.get("status") != "open":
+        return False
+    if assignee_id:
+        return str(conversation.get("assignee_id")) == str(assignee_id)
+    return bool(team_id) and str(conversation.get("team_id")) == str(team_id)
+
+
 def create_transfer_to_human_tool(
     transfer_rules: Optional[List[Dict[str, Any]]] = None
 ) -> FunctionTool:
@@ -236,7 +260,7 @@ def create_transfer_to_human_tool(
             )
             
             # Prepare request body
-            request_body: Dict[str, Any] = {}
+            request_body: Dict[str, Any] = {"bot_handoff": True}
             
             if effective_assignee_id:
                 request_body["assignee_id"] = effective_assignee_id
@@ -253,18 +277,28 @@ def create_transfer_to_human_tool(
                     json_data=request_body,
                 )
 
-                # After successful assignment, change conversation status to 'open' if it's 'pending'
-                # This ensures the conversation is visible to human agents
-                try:
-                    status_endpoint = f"/conversations/{effective_conversation_id}/toggle_status"
-                    await client.post(
-                        endpoint=status_endpoint,
-                        json_data={"status": "open"},
-                    )
-                    logger.info(f"Changed conversation {effective_conversation_id} status to 'open' after transfer")
-                except Exception as status_error:
-                    # Log but don't fail the transfer if status update fails
-                    logger.warning(f"Failed to update conversation status after transfer: {status_error}")
+                # The CRM rechecks the assignment under lock before opening the conversation.
+                status_endpoint = f"/conversations/{effective_conversation_id}/toggle_status"
+                status_body: Dict[str, Any] = {"status": "open", "bot_handoff": True}
+                if effective_assignee_id:
+                    status_body["assignee_id"] = effective_assignee_id
+                if effective_team_id:
+                    status_body["team_id"] = effective_team_id
+                status_response = await client.post(
+                    endpoint=status_endpoint,
+                    json_data=status_body,
+                )
+                if not _transfer_confirmed(
+                    status_response, effective_assignee_id, effective_team_id
+                ):
+                    return {
+                        "status": "error",
+                        "message": "CRM did not confirm the conversation as open and assigned to the requested destination.",
+                        "conversation_id": effective_conversation_id,
+                        "assignee_id": effective_assignee_id,
+                        "team_id": effective_team_id,
+                    }
+                logger.info(f"CRM confirmed conversation {effective_conversation_id} open and assigned")
                 
                 logger.info(
                     f"Successfully transferred conversation {effective_conversation_id} to agent {effective_assignee_id}"
