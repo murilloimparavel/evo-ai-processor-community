@@ -95,6 +95,68 @@ async def test_queue_only_handoff_posts_only_queue_toggle_and_uses_session_id(mo
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("destination", [{"assignee_id": "old-agent"}, {"team_id": "old-team"}])
+async def test_queue_only_delegates_pending_assignment_to_crm_atomic_guard(monkeypatch, destination):
+    from types import SimpleNamespace
+
+    class QueueClient:
+        def __init__(self):
+            self.calls = []
+
+        async def get(self, endpoint):
+            self.calls.append(("GET", endpoint))
+            return {"status": "pending", **destination}
+
+        async def post(self, endpoint, json_data):
+            self.calls.append(("POST", endpoint, json_data))
+            # The CRM guard confirmed the stale assignment was cleared atomically.
+            return {"data": {"status": "open", "assignee_id": None, "team_id": None}}
+
+    client = QueueClient()
+    monkeypatch.setattr(transfer_module, "EvoCrmClient", lambda: client)
+    tool = transfer_module.create_transfer_to_human_tool(queue_only=True)
+    result = await tool.func(
+        tool_context=SimpleNamespace(state={"conversation_id": "session-conversation"}),
+    )
+
+    assert result["status"] == "success"
+    assert result["queue_only"] is True
+    assert client.calls == [
+        ("GET", "/conversations/session-conversation"),
+        (
+            "POST",
+            "/conversations/session-conversation/toggle_status",
+            {"status": "open", "bot_handoff": True, "queue_only": True},
+        ),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_queue_only_preserves_open_assigned_conversation(monkeypatch):
+    from types import SimpleNamespace
+
+    calls = []
+
+    class QueueClient:
+        async def get(self, endpoint):
+            calls.append(("GET", endpoint))
+            return {"status": "open", "assignee_id": "current-agent", "team_id": None}
+
+        async def post(self, endpoint, json_data):
+            pytest.fail("An open conversation with an assignee must remain untouched")
+
+    monkeypatch.setattr(transfer_module, "EvoCrmClient", QueueClient)
+    tool = transfer_module.create_transfer_to_human_tool(queue_only=True)
+    result = await tool.func(
+        tool_context=SimpleNamespace(state={"conversation_id": "session-conversation"}),
+    )
+
+    assert result["status"] == "error"
+    assert result["assignee_id"] == "current-agent"
+    assert calls == [("GET", "/conversations/session-conversation")]
+
+
+@pytest.mark.asyncio
 async def test_queue_only_handoff_rejects_unconfirmed_success(monkeypatch):
     from types import SimpleNamespace
 

@@ -220,7 +220,13 @@ def create_transfer_to_human_tool(
                             "message": "CRM could not confirm the current conversation status.",
                             "conversation_id": effective_conversation_id,
                         }
-                    if current_conversation.get("assignee_id") or current_conversation.get("team_id"):
+                    # An open conversation with a human destination may already be
+                    # actively owned. Pending assignments can be stale after an AI
+                    # re-open, so let the CRM's atomic queue guard decide whether to
+                    # clear them while opening the conversation.
+                    if current_conversation.get("status") == "open" and (
+                        current_conversation.get("assignee_id") or current_conversation.get("team_id")
+                    ):
                         return {
                             "status": "error", "queue_only": queue_only,
                             "message": "Conversation already has a human or team assignment.",
