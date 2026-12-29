@@ -95,31 +95,33 @@ class EvoAuthMiddleware(BaseHTTPMiddleware):
                         validation_result = await agent_service.validate_agent_api_key(
                             db, agent_id, x_api_key
                         )
-
-                        if validation_result and validation_result.get("valid"):
-                            # Create agent context
-                            agent_context = {
-                                "agent_id": validation_result.get("agent_id"),
-                                "agent_name": validation_result.get("agent_name"),
-                                "is_agent_bot": True,
-                                "token_info": {
-                                    "access_token": x_api_key,
-                                    "type": "agent_api_key"
-                                }
-                            }
-
-                            request.state.user_context = agent_context
-                            request.state.current_user = agent_context
-
-                            logger.info(
-                                f"EvoAuth: Successfully authenticated Agent Bot {validation_result.get('agent_name')} via X-API-Key for /sync/ route"
-                            )
-
-                            return await call_next(request)
-                    except Exception as e:
-                        logger.warning(f"EvoAuth: Agent API Key validation failed for /sync/ route: {e}")
+                    except Exception as error:
+                        self._log_auth_event(503, "agent_api_key_validation_unavailable", "x_api_key")
+                        logger.warning("Agent validation unavailable: %s", type(error).__name__)
+                        return self._service_unavailable_response("Agent authentication unavailable")
                     finally:
                         db.close()
+
+                    if validation_result and validation_result.get("valid"):
+                        # Create agent context
+                        agent_context = {
+                            "agent_id": validation_result.get("agent_id"),
+                            "agent_name": validation_result.get("agent_name"),
+                            "is_agent_bot": True,
+                            "token_info": {
+                                "access_token": x_api_key,
+                                "type": "agent_api_key"
+                            }
+                        }
+
+                        request.state.user_context = agent_context
+                        request.state.current_user = agent_context
+
+                        logger.info(
+                            f"EvoAuth: Successfully authenticated Agent Bot {validation_result.get('agent_name')} via X-API-Key for /sync/ route"
+                        )
+
+                        return await call_next(request)
                 else:
                     logger.warning(f"EvoAuth: Could not extract agent_id from /sync/ path: {request.url.path}")
         
@@ -171,31 +173,33 @@ class EvoAuthMiddleware(BaseHTTPMiddleware):
                         validation_result = await agent_service.validate_agent_api_key(
                             db, agent_id, token
                         )
-
-                        if validation_result and validation_result.get("valid"):
-                            # Create agent context
-                            agent_context = {
-                                "agent_id": validation_result.get("agent_id"),
-                                "agent_name": validation_result.get("agent_name"),
-                                "is_agent_bot": True,
-                                "token_info": {
-                                    "access_token": token,
-                                    "type": "agent_api_key"
-                                }
-                            }
-
-                            request.state.user_context = agent_context
-                            request.state.current_user = agent_context
-
-                            logger.info(
-                                f"EvoAuth: Successfully authenticated Agent Bot {validation_result.get('agent_name')} via API key"
-                            )
-
-                            return await call_next(request)
-                    except Exception as e:
-                        logger.warning(f"EvoAuth: Agent API Key validation failed: {e}")
+                    except Exception as error:
+                        self._log_auth_event(503, "agent_api_key_validation_unavailable", "x_api_key")
+                        logger.warning("Agent validation unavailable: %s", type(error).__name__)
+                        return self._service_unavailable_response("Agent authentication unavailable")
                     finally:
                         db.close()
+
+                    if validation_result and validation_result.get("valid"):
+                        # Create agent context
+                        agent_context = {
+                            "agent_id": validation_result.get("agent_id"),
+                            "agent_name": validation_result.get("agent_name"),
+                            "is_agent_bot": True,
+                            "token_info": {
+                                "access_token": token,
+                                "type": "agent_api_key"
+                            }
+                        }
+
+                        request.state.user_context = agent_context
+                        request.state.current_user = agent_context
+
+                        logger.info(
+                            f"EvoAuth: Successfully authenticated Agent Bot {validation_result.get('agent_name')} via API key"
+                        )
+
+                        return await call_next(request)
                 
                 self._log_auth_event(401, "invalid_or_expired_token", token_type)
                 return self._unauthorized_response("Invalid or expired token")
@@ -224,43 +228,42 @@ class EvoAuthMiddleware(BaseHTTPMiddleware):
                     validation_result = await agent_service.validate_agent_api_key(
                         db, agent_id, token
                     )
-
-                    if not validation_result or not validation_result.get("valid"):
-                        self._log_auth_event(401, "invalid_agent_api_key", token_type)
-                        logger.warning(
-                            f"EvoAuth: Invalid Agent Bot API key for agent {agent_id}"
-                        )
-                        return JSONResponse(
-                            status_code=401,
-                            content={
-                                "error": "Invalid API key",
-                                "code": "ERR_INVALID_API_KEY",
-                                "message": "The provided API key is invalid or expired",
-                            },
-                        )
-
-                    # Create a minimal user context for Agent Bot
-                    agent_context = {
-                        "agent_id": validation_result.get("agent_id"),
-                        "agent_name": validation_result.get("agent_name"),
-                        "is_agent_bot": True,
-                        "token_info": {
-                            "access_token": token,
-                            "type": token_type
-                        }
-                    }
-
-                    request.state.user_context = agent_context
-                    request.state.current_user = agent_context
-
-                    logger.debug(
-                        f"EvoAuth: Successfully authenticated Agent Bot {validation_result.get('agent_name')}"
-                    )
-
-                    return await call_next(request)
-                    
                 finally:
                     db.close()
+
+                if not validation_result or not validation_result.get("valid"):
+                    self._log_auth_event(401, "invalid_agent_api_key", token_type)
+                    logger.warning(
+                        f"EvoAuth: Invalid Agent Bot API key for agent {agent_id}"
+                    )
+                    return JSONResponse(
+                        status_code=401,
+                        content={
+                            "error": "Invalid API key",
+                            "code": "ERR_INVALID_API_KEY",
+                            "message": "The provided API key is invalid or expired",
+                        },
+                    )
+
+                # Create a minimal user context for Agent Bot
+                agent_context = {
+                    "agent_id": validation_result.get("agent_id"),
+                    "agent_name": validation_result.get("agent_name"),
+                    "is_agent_bot": True,
+                    "token_info": {
+                        "access_token": token,
+                        "type": token_type
+                    }
+                }
+
+                request.state.user_context = agent_context
+                request.state.current_user = agent_context
+
+                logger.debug(
+                    f"EvoAuth: Successfully authenticated Agent Bot {validation_result.get('agent_name')}"
+                )
+
+                return await call_next(request)
             
             # For regular users (bearer or non-agent api_access_token)
             # Build user context

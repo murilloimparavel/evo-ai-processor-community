@@ -89,6 +89,17 @@ def build_client(auth_response):
     return TestClient(app), auth_service
 
 
+@pytest.fixture(autouse=True)
+def capture_auth_logs(caplog):
+    # This logger does not propagate to pytest's root handler.
+    from src.middleware.evo_auth import logger
+    logger.addHandler(caplog.handler)
+    try:
+        yield
+    finally:
+        logger.removeHandler(caplog.handler)
+
+
 class TestTokenInfoSchema:
     def test_parses_api_access_token_field_name(self):
         """evo-auth names the api_access_token field `token`, not `access_token`."""
@@ -194,6 +205,35 @@ class TestAgentApiKeyPath:
 
 
 class TestAgentApiKeySyncPath:
+    def test_pool_timeout_is_unavailable_not_invalid_key(self):
+        from sqlalchemy.exc import TimeoutError as PoolTimeout
+
+        client, _ = build_client(None)
+        db = MagicMock()
+        db.query.side_effect = PoolTimeout("test pool exhausted")
+        with patch("src.middleware.evo_auth.get_db", return_value=iter([db])):
+            response = client.post(f"/api/v1/a2a/{AGENT_ID}", headers={"X-API-Key": "synthetic"})
+        assert response.status_code == 503
+        db.close.assert_called_once()
+
+    def test_history_releases_auth_connection_before_handler(self):
+        client, auth = build_client(None)
+        db = MagicMock()
+        seen = []
+
+        @client.app.post("/api/v1/sessions/{session_id}/events")
+        async def check_release(session_id: str):
+            seen.append(db.close.called)
+            return {"ok": True}
+
+        with patch("src.middleware.evo_auth.get_auth_service", return_value=auth), patch(
+            "src.middleware.evo_auth.get_db", return_value=iter([db])
+        ), patch("src.middleware.evo_auth.agent_service.validate_agent_api_key",
+                 AsyncMock(return_value={"valid": True, "agent_id": AGENT_ID, "agent_name": "bot"})):
+            response = client.post(f"/api/v1/sessions/{SESSION_ID}/events", headers={"X-API-Key": "synthetic"})
+        assert response.status_code == 200
+        assert seen == [True]
+
     def test_a2a_runtime_key_is_scoped_to_the_requested_agent(self):
         client, _ = build_client(None)
         with patch("src.middleware.evo_auth.get_db") as get_db, patch(

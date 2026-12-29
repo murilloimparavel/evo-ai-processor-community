@@ -229,6 +229,9 @@ async def validate_agent_api_key(db: Session, agent_id: Union[uuid.UUID, str], a
             "agent_name": agent.name
         }
 
+    except SQLAlchemyError:
+        # Database availability is not evidence of invalid credentials.
+        raise
     except Exception as e:
         logger.error(f"Error validating API key for agent {agent_id}: {str(e)}")
         return {"valid": False, "agent_id": str(agent_id), "agent_name": None}
