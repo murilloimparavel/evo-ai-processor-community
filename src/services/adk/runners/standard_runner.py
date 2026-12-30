@@ -185,7 +185,9 @@ def _event_has_queue_result(event_dict: Dict[str, Any], *, failed: bool = False)
 
 
 def _queue_reply(text: str, confirmed: bool, failed: bool, *, now: Optional[datetime] = None) -> str:
-    if confirmed:
+    from src.services.adk.sofia_public import ReplyKind, classify
+    kind = classify("", confirmed=confirmed, failed=failed)
+    if kind is ReplyKind.QUEUE_CONFIRMED:
         zone = ZoneInfo("America/Sao_Paulo")
         local = datetime.now(zone) if now is None else now.astimezone(zone)
         notice = (
@@ -199,8 +201,10 @@ def _queue_reply(text: str, confirmed: bool, failed: bool, *, now: Optional[date
             f"{notice} Nossa equipe entrará em contato por aqui {day} às 9h. "
             "Em casos excepcionais, o atendimento pode ser antecipado."
         )
-    if failed:
-        return "Não consegui encaminhar sua conversa para a fila de atendimento humano agora."
+    if kind is ReplyKind.QUEUE_UNVERIFIED:
+        logger.error("sofia.queue_unverified")
+        return ("Seu pedido de atendimento humano ainda está sem confirmação. "
+                "Nossa equipe atende por aqui todos os dias, das 9h às 20h, no horário de Brasília.")
     return text
 
 
@@ -223,6 +227,23 @@ def _should_persist_agent_event_to_memory(
     return load_memory_enabled and not is_inactivity_action
 
 
+async def _remember_public_reply(db, memory, agent_id, user_id, inactivity, text):
+    """CRCN memory has one writer after routing, recovery and queue confirmation."""
+    from src.services.agent_service import get_agent
+    try:
+        agent = await get_agent(db, agent_id)
+        config = agent.config if agent and isinstance(agent.config, dict) else {}
+        if text and _should_persist_agent_event_to_memory(config.get("load_memory", False), inactivity):
+            await memory.add_event_to_memory(
+                app_name=agent_id, user_id=user_id, role="agent", content=text,
+                memory_base_config_id=config.get("memory_base_config_id"),
+                short_term_max_messages=config.get("memory_short_term_max_messages"),
+                compression_interval=config.get("memory_medium_term_compression_interval"),
+            )
+    except Exception:
+        logger.warning("sofia.public_memory_write_failed")
+
+
 class StandardRunner:
     """Runner for non-streaming agent execution."""
 
@@ -243,6 +264,7 @@ class StandardRunner:
         files: Optional[list] = None,
         metadata: Optional[Dict[str, Any]] = None,
         user_id: Optional[str] = None,
+        *, built_agent=None,
     ) -> Dict[str, Any]:
         """Execute a non-streaming agent request."""
         try:
@@ -280,7 +302,8 @@ class StandardRunner:
                 )
 
             # Get and build agent
-            root_agent, state_params = await self.utils.get_and_build_agent(agent_id)
+            root_agent, state_params = built_agent or await self.utils.get_and_build_agent(agent_id)
+            is_sofia = (getattr(root_agent, "name", "") or "").endswith("_crcn")
             from src.services.knowledge_runtime.retrieval import current_dispatch
             protected_dispatch = current_dispatch()
             config_sha256 = None
@@ -623,7 +646,7 @@ class StandardRunner:
                         queue_failed = queue_failed or _event_has_queue_result(event_dict, failed=True)
                         
                         # Save event to memory individually (FIFO)
-                        if memory_service and hasattr(memory_service, "add_event_to_memory"):
+                        if not is_sofia and memory_service and hasattr(memory_service, "add_event_to_memory"):
                             try:
                                 # Extract text from event
                                 event_text = ""
@@ -687,7 +710,7 @@ class StandardRunner:
                     f" candidates={total_candidate_tokens})"
                 )
 
-                if not _sendable_text(final_response_text):
+                if not _sendable_text(final_response_text) and not (queue_failed or queue_handoff):
                     if hasattr(root_agent, "model"):
                         try:
                             final_response_text = await _recover_agent_reply(
@@ -717,11 +740,18 @@ class StandardRunner:
                         getattr(root_agent, "name", None), message, final_response_text,
                         plain_text=not (file_parts or transcribed_texts),
                     )
-                final_response_text = _queue_reply(final_response_text, queue_handoff, queue_failed)
-                if (getattr(root_agent, "name", "") or "").endswith("_crcn"):
+                if is_sofia and not (queue_handoff or queue_failed):
                     from src.services.adk.sofia_public import public_reply
                     final_response_text = public_reply(
                         "\n".join([message, *transcribed_texts]), final_response_text
+                    )
+
+                # Only trusted tool results can generate the CRM queue receipt.
+                final_response_text = _queue_reply(final_response_text, queue_handoff, queue_failed)
+                if is_sofia and memory_service and hasattr(memory_service, "add_event_to_memory"):
+                    await _remember_public_reply(
+                        self.db, memory_service, agent_id, effective_user_id,
+                        is_inactivity_action, final_response_text,
                     )
 
                 try:

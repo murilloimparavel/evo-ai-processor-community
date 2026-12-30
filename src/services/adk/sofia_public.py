@@ -1,4 +1,5 @@
 """Keep internal handoff commentary out of CRCN replies and ADK history."""
+from enum import Enum
 import logging
 import re
 import unicodedata
@@ -21,20 +22,80 @@ _INTERNAL = re.compile(
     r"(?:ao?|para (?:o|a)) (?:hospede|cliente)|"
     r"conversa (?:retorne|volte|retornar|voltar) para a ia|"
     r"atendimento humano (?:ja )?esta em (?:curso|andamento) nesta conversa|"
-    r"exit_loop|system-data|crcn_humano_atendendo)\b"
+    r"(?:permanecer|ficar|manter|ficarei|permanecerei) (?:em )?silencio|"
+    r"nao (?:responderei|enviarei mensagens|intervirei)|"
+    r"(?:encerrar|encerrando|encerrei) (?:o |este )?(?:turno|loop)|"
+    r"(?:sem|nao devo) (?:enviar )?resposta (?:ao|para o) (?:cliente|hospede)|"
+    r"(?:transfer_to_human|transfer_to_agent|exit_loop|system-data|crcn_humano_atendendo)|"
+    r"(?:a ia|o bot) (?:deve|nao deve|seja reativad[oa])|"
+    r"(?:nota interna|instrucao interna|subagent_\w+|sofia_orquestradora_crcn))\b"
 )
 
 
-def public_reply(message, reply):
+class ReplyKind(Enum):
+    PUBLIC = "public"
+    INTERNAL = "internal"
+    QUEUE_CONFIRMED = "queue_confirmed"
+    QUEUE_UNVERIFIED = "queue_unverified"
+
+
+def classify(reply, *, confirmed=False, failed=False):
+    # Only the runner can supply these flags from actual tool responses.
+    if confirmed:
+        return ReplyKind.QUEUE_CONFIRMED
+    if failed:
+        return ReplyKind.QUEUE_UNVERIFIED
     normalized = unicodedata.normalize("NFKD", reply.casefold()).encode("ascii", "ignore").decode()
-    if not _INTERNAL.search(" ".join(normalized.split())):
+    normalized = " ".join(normalized.split())
+    if re.search(
+        r"\b(?:sua conversa (?:entrou|esta|foi colocada) na fila|"
+        r"(?:encaminhei|transferi) (?:a |sua |a sua )?(?:conversa|solicitacao) "
+        r"para (?:a |nossa |um )?(?:fila|equipe|atendente|atendimento humano)|"
+        r"voce (?:ja )?foi (?:transferid[oa]|encaminhad[oa]) para (?:a fila|um atendente))\b",
+        normalized,
+    ):
+        return ReplyKind.QUEUE_UNVERIFIED
+    if _INTERNAL.search(normalized):
+        return ReplyKind.INTERNAL
+    return ReplyKind.PUBLIC
+
+
+def public_reply(message, reply):
+    kind = classify(reply)
+    if kind is ReplyKind.QUEUE_UNVERIFIED:
+        logger.warning("sofia.unverified_handoff_claim")
+        return "Ainda não tenho confirmação de entrada na fila de atendimento humano."
+    if kind is ReplyKind.PUBLIC:
         return reply
     logger.warning("sofia.internal_handoff_comment_blocked")
     if re.search(r"\bvoucher\b", message, re.I):
+        if re.search(r"(?i)\b(?:[a-z]{1,6}[- ]?\d{3,}|\d{5,}|[a-z0-9]{4,}-[a-z0-9]{2,})\b", message):
+            return ("Sinto muito pela espera do voucher. Você já preencheu os dados "
+                    "dos hóspedes no portal da reserva?")
         return ("Sinto muito que o voucher ainda não tenha chegado. "
                 "Pode me informar o código de confirmação da reserva para eu verificar? "
                 "Não precisa enviar senha nem PIN.")
     return "Desculpe, preciso de mais um detalhe para continuar. Pode me explicar o que precisa?"
+
+
+def _current_queue_receipt(context):
+    """Use only this invocation's tool output, never a prior handoff."""
+    from .runners.standard_runner import _event_has_queue_result, _queue_reply
+
+    invocation = getattr(context, "invocation_id", None)
+    if not invocation:
+        return None
+    failed = False
+    for event in reversed(context.session.events):
+        if event.invocation_id != invocation:
+            continue
+        if not event.content or not any(p.function_response for p in event.content.parts or []):
+            continue
+        data = {"content": event.content.model_dump()}
+        if _event_has_queue_result(data):
+            return _queue_reply("", True, False)
+        failed = failed or _event_has_queue_result(data, failed=True)
+    return _queue_reply("", False, True) if failed else None
 
 
 def guard_public_reply(callback_context, llm_response):
@@ -42,11 +103,18 @@ def guard_public_reply(callback_context, llm_response):
     if llm_response.partial or not content or not content.parts:
         return None
     if any(p.function_call or p.function_response for p in content.parts):
-        return None
+        # Never store model commentary alongside a call. Keep signatures and
+        # tool payloads intact for ADK, including multi-call responses.
+        parts = [p for p in content.parts if not p.text or p.thought or p.function_call or p.function_response]
+        if len(parts) == len(content.parts):
+            return None
+        return llm_response.model_copy(update={"content": content.model_copy(update={"parts": parts})})
     text = "".join(p.text or "" for p in content.parts if not p.thought)
     user = callback_context.user_content
     message = " ".join(p.text or "" for p in (user.parts or [])) if user else ""
-    safe = public_reply(message, text)
+    if not text.strip():
+        return None
+    safe = _current_queue_receipt(callback_context) or public_reply(message, text)
     if text == safe:
         return None
     from google.genai.types import Part

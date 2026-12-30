@@ -107,6 +107,23 @@ class StreamingRunner:
             # Get and build agent
             root_agent, state_params = await self.utils.get_and_build_agent(agent_id)
 
+            if (getattr(root_agent, "name", "") or "").endswith("_crcn"):
+                # One public event per turn. Never expose raw ADK chunks,
+                # function arguments, model thoughts or intermediate agents.
+                from .standard_runner import StandardRunner, _sendable_text
+                result = await StandardRunner(self.db).run_agent(
+                    agent_id, external_id, message, session_service, artifacts_service,
+                    memory_service=memory_service, session_id=session_id, timeout=timeout,
+                    files=files, metadata=metadata, user_id=user_id,
+                    built_agent=(root_agent, state_params),
+                )
+                if not _sendable_text(result.get("final_response")) or result["final_response"] == "No content to process":
+                    return
+                yield json.dumps({"content": {"role": "agent", "parts": [
+                    {"type": "text", "text": result["final_response"]}
+                ]}})
+                return
+
             # Setup session
             adk_session_id = self.utils.create_session_id(
                 external_id, agent_id, session_id

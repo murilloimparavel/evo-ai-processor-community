@@ -34,8 +34,7 @@ def test_blocks_internal_comment(note):
     assert public_reply("Olá", note) != note
 
 
-@pytest.mark.parametrize("text", ["Sua conversa entrou na fila de atendimento humano.",
-                                  "Nossa equipe atende das 9h às 20h.", "Pode me informar o código?"])
+@pytest.mark.parametrize("text", ["Nossa equipe atende das 9h às 20h.", "Pode me informar o código?"])
 def test_preserves_public_messages(text):
     assert public_reply(REQUEST, text) == text
 
@@ -66,3 +65,116 @@ async def test_adk_persists_only_the_corrected_message():
     expected = public_reply(REQUEST, NOTE)
     assert [e.content.parts[0].text for e in events if e.is_final_response()] == [expected]
     assert [e.content.parts[0].text for e in saved.events if e.content] == [REQUEST, expected]
+
+
+@pytest.mark.parametrize("note", [
+    "A equipe já assumiu. Vou permanecer em silêncio até a IA ser reativada.",
+    "Não responderei ao hóspede enquanto houver atendimento humano.",
+    "Acionei transfer_to_human e aguardo o operador.",
+    "Vou encerrar o turno sem enviar resposta ao cliente.",
+])
+def test_variants_never_repeat_code_request(note):
+    result = public_reply(REQUEST + ". Reserva ABC123", note)
+    assert result != note and "código" not in result and "ABC123" not in result
+
+
+def test_tool_call_kept_without_internal_comment():
+    call = Part.from_function_call(name="consultar_reserva_crcn", args={})
+    response = LlmResponse(content=Content(role="model", parts=[Part(text=NOTE), call]))
+    assert guard_public_reply(None, response).content.parts == [call]
+
+
+@pytest.mark.asyncio
+async def test_stream_uses_single_public_event(monkeypatch):
+    import json
+    from unittest.mock import AsyncMock
+    from src.services.adk.runners.streaming_runner import StreamingRunner
+    from src.services.adk.runners.standard_runner import StandardRunner
+    runner = StreamingRunner(None)
+    built = (SimpleNamespace(name="sofia_orquestradora_crcn"), {})
+    monkeypatch.setattr(runner.utils, "get_and_build_agent", AsyncMock(return_value=built))
+    run = AsyncMock(return_value={"final_response": "Olá!", "message_history": [NOTE]})
+    monkeypatch.setattr(StandardRunner, "run_agent", run)
+    events = [json.loads(x) async for x in runner.run_agent_stream("agent", "user", REQUEST, None, None)]
+    assert events == [{"content": {"role": "agent", "parts": [{"type": "text", "text": "Olá!"}]}}]
+    run.assert_awaited_once()
+    assert run.await_args.kwargs["built_agent"] == built
+
+
+@pytest.mark.asyncio
+async def test_memory_uses_only_public_reply(monkeypatch):
+    from unittest.mock import AsyncMock
+    from src.services import agent_service
+    from src.services.adk.runners.standard_runner import _remember_public_reply
+    agent = SimpleNamespace(config={"load_memory": True})
+    monkeypatch.setattr(agent_service, "get_agent", AsyncMock(return_value=agent))
+    memory = AsyncMock()
+    text = public_reply(REQUEST, NOTE)
+    for inactive in (False, True):
+        await _remember_public_reply(None, memory, "agent", "user", inactive, text)
+    memory.add_event_to_memory.assert_awaited_once()
+    assert memory.add_event_to_memory.await_args.kwargs["content"] == text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state,expected", [
+    ({}, True), ({"id": "other"}, False), ({"additional_attributes": {}}, False),
+    ({"assignee_id": "human"}, False), ({"team_id": "team"}, False), ({"status": "pending"}, False),
+])
+async def test_lost_queue_ack_does_not_replay(state, expected):
+    from unittest.mock import AsyncMock
+    from src.services.adk.tools.evo_crm.transfer_to_human import _enter_queue
+    client = AsyncMock()
+    client.post.side_effect = TimeoutError()
+    client.get.return_value = dict({"id": "conversation", "status": "open", "team_id": None,
+                                    "assignee_id": None, "additional_attributes": {"sofia_queue_since": 123}},
+                                   **state)
+    assert await _enter_queue(client, "conversation") is expected
+    client.post.assert_awaited_once()
+    client.get.assert_awaited_once_with(endpoint="/conversations/conversation")
+
+
+@pytest.mark.parametrize("name,parent,expected", [
+    ("subagent_posvenda_booking_crcn", "llm", []),
+    ("subagent_reservas_crcn", "llm", []),
+    ("subagent_reservas_crcn", "loop", ["exit_loop"]),
+    ("unrelated", "llm", ["exit_loop"]),
+])
+@pytest.mark.asyncio
+async def test_exit_loop_belongs_to_actual_loops(monkeypatch, name, parent, expected):
+    from unittest.mock import AsyncMock
+    from src.services.adk.agents import agent_utils, llm_agent_builder
+    record = SimpleNamespace(name=name, type="llm", config={"enable_exit_loop": True})
+    child = _assemble_llm_agent(dict(name=name, model="test", tools=[FunctionTool(func=exit_loop)]), [])
+    monkeypatch.setattr(agent_utils, "get_agent", AsyncMock(return_value=record))
+    monkeypatch.setattr(llm_agent_builder.LlmAgentBuilder, "build_llm_agent",
+                        AsyncMock(return_value=(child, [])))
+    agents, _ = await agent_utils.get_sub_agents(None, ["test"], parent_type=parent)
+    assert [tool.name for tool in agents[0].tools] == expected
+
+
+@pytest.mark.parametrize("claim", [
+    "Sua conversa entrou na fila de atendimento humano.",
+    "Encaminhei sua conversa para a equipe.",
+    "Você já foi transferido para um atendente.",
+])
+def test_only_verified_queue_receipts_are_authoritative(claim):
+    from src.services.adk.runners.standard_runner import _queue_reply
+    from src.services.adk.sofia_public import ReplyKind, classify
+    assert classify(claim) is ReplyKind.QUEUE_UNVERIFIED
+    assert "não tenho confirmação" in public_reply("atendente", claim)
+    assert "entrou na fila" in _queue_reply(claim, True, False)
+    assert "entrou na fila" not in _queue_reply(claim, False, True)
+
+
+def test_adk_queue_confirmation_cannot_cross_turns():
+    part = Part.from_function_response(name="transfer_to_human", response={
+        "status": "success", "queue_only": True, "terminal_handoff": True,
+    })
+    event = SimpleNamespace(invocation_id="previous", content=Content(parts=[part]))
+    ctx = SimpleNamespace(invocation_id="now", session=SimpleNamespace(events=[event]),
+                          user_content=Content(parts=[Part(text=REQUEST)]))
+    response = LlmResponse(content=Content(role="model", parts=[Part(text=NOTE)]))
+    assert "voucher" in guard_public_reply(ctx, response).content.parts[0].text
+    event.invocation_id = "now"
+    assert "entrou na fila" in guard_public_reply(ctx, response).content.parts[0].text

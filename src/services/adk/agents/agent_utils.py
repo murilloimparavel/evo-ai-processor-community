@@ -112,6 +112,9 @@ async def get_sub_agents(
                     f"Auto-enabling exit_loop for LLM sub-agent {agent.name} in {parent_type} parent"
                 )
 
+        if parent_type == "llm" and agent.name.endswith("_crcn"):
+            should_enable_exit_loop = False
+
         if should_enable_exit_loop and not agent.config.get("enable_exit_loop"):
             # Add enable_exit_loop to the agent config temporarily
             if not agent.config:
@@ -135,6 +138,8 @@ async def get_sub_agents(
                 sub_agent, state_params = await builder.build_llm_agent(
                     agent, processed_agents
                 )
+                if parent_type == "llm" and agent.name.endswith("_crcn"):
+                    sub_agent.tools = [t for t in sub_agent.tools if getattr(t, "name", None) != "exit_loop"]
             elif agent.type == "a2a":
                 builder = A2AAgentBuilder(db)
                 sub_agent, state_params = await builder.build_a2a_agent(

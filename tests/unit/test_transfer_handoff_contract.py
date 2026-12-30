@@ -376,7 +376,7 @@ def test_queue_copy_requires_a_verified_result():
     event = {"content": {"parts": [{"function_response": {"name": "transfer_to_human", "response": payload}}]}}
     assert _event_has_queue_result(event, failed=True)
     assert not _event_has_queue_result(event)
-    assert _queue_reply("Já assumiram", False, True).startswith("Não consegui encaminhar")
+    assert "sem confirmação" in _queue_reply("Já assumiram", False, True)
     assert "das 9h às 20h" in _queue_reply("Retornaremos", True, False)
     assert _queue_reply("normal", False, False) == "normal"
 
@@ -402,5 +402,5 @@ def test_crcn_queue_hours_use_brasilia_including_weekends_and_holidays():
             assert f"{day} às 9h" in reply and "antecipado" in reply
         else:
             assert "entrará em contato" not in reply
-        assert "9h" not in _queue_reply("", False, True, now=now)
+        assert "entrou na fila" not in _queue_reply("", False, True, now=now)
         assert _queue_reply("original", False, False, now=now) == "original"

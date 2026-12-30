@@ -110,6 +110,27 @@ def _transfer_confirmed(response: Any, assignee_id: Optional[str], team_id: Opti
     return _existing_destination_matches(conversation, assignee_id, team_id)
 
 
+async def _enter_queue(client, conversation_id):
+    """Never repeat an ambiguous write. Require the CRM queue marker on readback."""
+    path = f"/conversations/{conversation_id}"
+    try:
+        response = await client.post(
+            endpoint=f"{path}/toggle_status",
+            json_data={"status": "open", "bot_handoff": True, "queue_only": True},
+        )
+        if _queue_transfer_confirmed(response):
+            return True
+    except Exception:
+        logger.warning("sofia.queue_ack_missing")
+    current = _conversation_from_response(await client.get(endpoint=path))
+    attrs = (current or {}).get("additional_attributes") or {}
+    return bool(
+        _queue_transfer_confirmed({"data": current})
+        and str(current.get("id")) == str(conversation_id)
+        and attrs.get("sofia_queue_since")
+    )
+
+
 def _queue_transfer_confirmed(response: Any) -> bool:
     conversation = response.get("data") if isinstance(response, dict) else None
     return bool(
@@ -234,11 +255,7 @@ def create_transfer_to_human_tool(
                             "assignee_id": current_conversation.get("assignee_id"),
                             "team_id": current_conversation.get("team_id"),
                         }
-                    status_response = await client.post(
-                        endpoint=f"/conversations/{effective_conversation_id}/toggle_status",
-                        json_data={"status": "open", "bot_handoff": True, "queue_only": True},
-                    )
-                    if not _queue_transfer_confirmed(status_response):
+                    if not await _enter_queue(client, effective_conversation_id):
                         return {
                             "status": "error", "queue_only": queue_only,
                             "message": "CRM did not confirm the conversation open and unassigned in the human queue.",
