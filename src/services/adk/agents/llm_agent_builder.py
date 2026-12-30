@@ -1167,6 +1167,10 @@ class LlmAgentBuilder:
             agent.model, api_key_provider
         )
 
+        if agent.name.endswith("_crcn") and litellm_model.startswith("openrouter/"):
+            from src.services.adk.sofia_provider import SofiaProvider
+            litellm_extra_kwargs = dict(litellm_extra_kwargs, llm_client=SofiaProvider())
+
         llm_agent_kwargs = {
             "name": agent.name,
             "model": LiteLlm(
