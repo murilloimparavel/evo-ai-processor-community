@@ -27,6 +27,9 @@
 └──────────────────────────────────────────────────────────────────────────────┘
 """
 
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
 from google.adk.sessions import DatabaseSessionService
 from google.adk.memory.base_memory_service import BaseMemoryService
 from google.adk.artifacts.in_memory_artifact_service import InMemoryArtifactService
@@ -181,9 +184,21 @@ def _event_has_queue_result(event_dict: Dict[str, Any], *, failed: bool = False)
     return False
 
 
-def _queue_reply(text: str, confirmed: bool, failed: bool) -> str:
+def _queue_reply(text: str, confirmed: bool, failed: bool, *, now: Optional[datetime] = None) -> str:
     if confirmed:
-        return "Sua conversa entrou na fila de atendimento humano."
+        zone = ZoneInfo("America/Sao_Paulo")
+        local = datetime.now(zone) if now is None else now.astimezone(zone)
+        notice = (
+            "Sua conversa entrou na fila de atendimento humano. "
+            "Nossa equipe atende todos os dias, das 9h às 20h, no horário de Brasília."
+        )
+        if 9 <= local.hour < 20:
+            return notice
+        day = "hoje" if local.hour < 9 else "amanhã"
+        return (
+            f"{notice} Nossa equipe entrará em contato por aqui {day} às 9h. "
+            "Em casos excepcionais, o atendimento pode ser antecipado."
+        )
     if failed:
         return "Não consegui encaminhar sua conversa para a fila de atendimento humano agora."
     return text

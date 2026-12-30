@@ -377,5 +377,30 @@ def test_queue_copy_requires_a_verified_result():
     assert _event_has_queue_result(event, failed=True)
     assert not _event_has_queue_result(event)
     assert _queue_reply("Já assumiram", False, True).startswith("Não consegui encaminhar")
-    assert _queue_reply("Retornaremos", True, False) == "Sua conversa entrou na fila de atendimento humano."
+    assert "das 9h às 20h" in _queue_reply("Retornaremos", True, False)
     assert _queue_reply("normal", False, False) == "normal"
+
+
+def test_crcn_queue_hours_use_brasilia_including_weekends_and_holidays():
+    from datetime import datetime
+    from src.services.adk.runners.standard_runner import _queue_reply
+
+    for instant, day in [
+        ("2027-01-01T11:59:59+00:00", "hoje"),
+        ("2027-01-02T12:00:00+00:00", None),
+        ("2027-01-03T22:59:59+00:00", None),
+        ("2027-01-03T23:00:00+00:00", "amanhã"),
+        ("2027-01-04T00:00:00+00:00", "amanhã"),
+        ("2027-01-04T03:00:00+00:00", "hoje"),
+    ]:
+        now = datetime.fromisoformat(instant)
+        reply = _queue_reply("ignored", True, False, now=now)
+        assert reply.count("entrou na fila") == 1
+        assert "todos os dias, das 9h às 20h" in reply
+        assert "Brasília" in reply
+        if day:
+            assert f"{day} às 9h" in reply and "antecipado" in reply
+        else:
+            assert "entrará em contato" not in reply
+        assert "9h" not in _queue_reply("", False, True, now=now)
+        assert _queue_reply("original", False, False, now=now) == "original"
