@@ -37,3 +37,22 @@ async def test_stop_on_persistent_or_unrelated_failure(monkeypatch, model, strea
     with pytest.raises(APIError):
         await SofiaProvider().acompletion(model, [], [], stream=stream)
     assert call.await_count == count
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("last", ["ok", error()])
+async def test_persistent_failure_after_tool_has_one_bounded_recovery(monkeypatch, last):
+    wait = AsyncMock()
+    monkeypatch.setattr("src.services.adk.sofia_provider.asyncio.sleep", wait)
+    call = AsyncMock(side_effect=[error(), error(), last])
+    monkeypatch.setattr(LiteLLMClient, "acompletion", call)
+    history = [{"role": "tool", "tool_call_id": "call_456", "content": "catalog result"}]
+    request = SofiaProvider().acompletion("openrouter/test", history, [], stream=False)
+    if isinstance(last, Exception):
+        with pytest.raises(APIError):
+            await request
+    else:
+        assert await request == "ok"
+    assert [item.args[0] for item in wait.await_args_list] == [0.5, 3.0]
+    assert call.await_count == 3
+    assert all(item == call.await_args_list[0] for item in call.await_args_list)
