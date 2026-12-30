@@ -696,6 +696,12 @@ class StandardRunner:
                 final_response_text = _apply_inactivity_action_reply(
                     final_response_text, metadata, terminal_handoff
                 )
+                if not (is_inactivity_action or terminal_handoff or queue_handoff or queue_failed):
+                    from src.services.adk.sofia_quotes import commercial_reply
+                    final_response_text = commercial_reply(
+                        getattr(root_agent, "name", None), message, final_response_text,
+                        plain_text=not (file_parts or transcribed_texts),
+                    )
                 final_response_text = _queue_reply(final_response_text, queue_handoff, queue_failed)
 
                 try:

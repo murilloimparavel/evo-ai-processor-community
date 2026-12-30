@@ -687,6 +687,10 @@ class LlmAgentBuilder:
             + "<system-data>\n{_system_data}\n</system-data>\n\n"
         )
 
+        from src.services.adk.sofia_quotes import QUOTE_RULE, SOFIA, guard_model_quote
+        if agent.name == SOFIA:
+            formatted_prompt += QUOTE_RULE + "\n"
+
         # Add agent configuration (timezone and use_emojis) to the prompt
         # Note: send_as_reply is handled at the Rails level, not in the prompt
         agent_config_sections = []
@@ -1154,6 +1158,9 @@ class LlmAgentBuilder:
             "before_agent_callback": combined_callback,
             # "after_model_callback": advanced_usage_tracker,
         }
+
+        if agent.name == SOFIA:
+            llm_agent_kwargs["after_model_callback"] = guard_model_quote
 
         if (
             agent.model == "gemini/gemini-2.0-flash-exp"
