@@ -397,7 +397,17 @@ def _assemble_llm_agent(kwargs, children):
     # Preserve the existing transfer surface for unrelated installations.
     if kwargs["name"].endswith("_crcn"):
         from src.services.adk.sofia_routing import guard_internal_transfer
+        from src.services.adk.sofia_public import PUBLIC_RULE, guard_public_reply
+        from src.services.adk.sofia_quotes import SOFIA, guard_model_quote
+        kwargs = dict(kwargs)
+        kwargs["instruction"] = (kwargs.get("instruction") or "") + "\n" + PUBLIC_RULE
+        kwargs["after_model_callback"] = (
+            [guard_public_reply, guard_model_quote] if kwargs["name"] == SOFIA else guard_public_reply
+        )
         if kwargs["name"] == "subagent_posvenda_crcn":
+            kwargs["tools"] = [
+                tool for tool in kwargs.get("tools", []) if getattr(tool, "name", None) != "exit_loop"
+            ]
             from src.services.adk.sofia_routing import route_new_quote
             kwargs = dict(kwargs, before_model_callback=route_new_quote)
 
@@ -707,7 +717,7 @@ class LlmAgentBuilder:
             + "<system-data>\n{_system_data}\n</system-data>\n\n"
         )
 
-        from src.services.adk.sofia_quotes import QUOTE_RULE, SOFIA, guard_model_quote
+        from src.services.adk.sofia_quotes import QUOTE_RULE, SOFIA
         if agent.name == SOFIA:
             formatted_prompt += QUOTE_RULE + "\n"
 
@@ -1182,9 +1192,6 @@ class LlmAgentBuilder:
             "before_agent_callback": combined_callback,
             # "after_model_callback": advanced_usage_tracker,
         }
-
-        if agent.name == SOFIA:
-            llm_agent_kwargs["after_model_callback"] = guard_model_quote
 
         if (
             agent.model == "gemini/gemini-2.0-flash-exp"

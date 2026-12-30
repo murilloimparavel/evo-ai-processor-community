@@ -718,6 +718,11 @@ class StandardRunner:
                         plain_text=not (file_parts or transcribed_texts),
                     )
                 final_response_text = _queue_reply(final_response_text, queue_handoff, queue_failed)
+                if (getattr(root_agent, "name", "") or "").endswith("_crcn"):
+                    from src.services.adk.sofia_public import public_reply
+                    final_response_text = public_reply(
+                        "\n".join([message, *transcribed_texts]), final_response_text
+                    )
 
                 try:
                     if not hasattr(root_agent, "model"):
