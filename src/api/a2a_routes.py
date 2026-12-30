@@ -1328,6 +1328,10 @@ async def handle_message_send(
             None if protected else structured,
             terminal_handoff=result.get("terminal_handoff") is True,
         )
+        if not protected and result.get("recover_queue") is True:
+            artifacts.append({"artifactId": str(uuid.uuid4()), "parts": [
+                {"type": "data", "data": {"sofia_queue_recovery": True}}
+            ]})
         if protected:
             from src.services.knowledge_runtime.retrieval import response_proof
             proof = response_proof(protected, final_response, result.get('knowledge_config_sha256') or '')

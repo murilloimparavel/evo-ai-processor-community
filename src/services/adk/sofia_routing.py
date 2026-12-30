@@ -48,6 +48,14 @@ def guard_internal_transfer(tool, args, tool_context):
             break
         if event.actions.transfer_to_agent:
             visited.update((event.author, event.actions.transfer_to_agent))
+    user = getattr(tool_context, "user_content", None)
+    if user and re.search(r"ar[- ]condicionado|vazamento|chuveiro", " ".join(p.text or "" for p in user.parts or []), re.I):
+        allowed.discard("subagent_reservas_crcn")
+        allowed.discard("subagent_admin_crcn")
+        if agent.name == "subagent_manutencao_crcn" and re.search(
+            r"(?:conferir|verificar|testar) com segurança", " ".join(p.text or "" for p in user.parts or []), re.I
+        ):
+            return {"status": "blocked", "instruction": "Oriente diretamente sobre verificações simples e seguras. Não delegue."}
     if isinstance(target, str) and target in allowed and target not in visited:
         return None
 
@@ -128,6 +136,10 @@ def route_public_turn(callback_context, llm_request):
         return LlmResponse(content=types.Content(role="model", parts=[types.Part(text=receipt)]))
     if not ctx.user_content or not ctx.user_content.parts:
         return None
+    from .sofia_facts import current_facts
+    facts = current_facts(ctx)
+    if facts:
+        return LlmResponse(content=types.Content(role="model", parts=[types.Part(text=facts)]))
     if any(e.invocation_id == ctx.invocation_id and e.author != "user" and e.content
            for e in ctx.session.events):
         return None

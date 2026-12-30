@@ -53,6 +53,9 @@ async def test_outage(monkeypatch, scenario, methods, confirmed):
     tool = handoff.create_transfer_to_human_tool(queue_only=True, bound_conversation=cid, bound_contact=uid)
     result = await tool.func(reason="atendimento", tool_context=SimpleNamespace(state={}))
     assert "".join(trace) == methods
+    from src.services.adk.runners.standard_runner import _event_has_queue_result
+    event = {"content": {"parts": [{"function_response": {"name": "transfer_to_human", "response": result}}]}}
+    assert _event_has_queue_result(event, failed=True, recoverable=True) is (scenario == "offline")
     assert bool(result.get("terminal_handoff")) is confirmed
     assert result["status"] == ("success" if confirmed else "error")
     receipt = _queue_reply("INTERNAL", confirmed, not confirmed)

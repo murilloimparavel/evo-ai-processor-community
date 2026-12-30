@@ -7,6 +7,9 @@ import unicodedata
 logger = logging.getLogger(__name__)
 
 PUBLIC_RULE = """
+Em manutenção, responda no especialista quando pedirem orientação simples e segura.
+Não passe por Reservas para orientar sobre equipamento. Use apenas a consulta atual para cotar.
+Dados da hospedagem completos não comprovam cadastro dos hóspedes nem emissão do voucher.
 Fale diretamente com o cliente. Nunca narre decisões internas, silêncio, ferramentas
 ou retomada pela IA. Histórico de atendimento, nomes, etiquetas de contato e
 transferências anteriores não demonstram atendimento humano no turno atual.

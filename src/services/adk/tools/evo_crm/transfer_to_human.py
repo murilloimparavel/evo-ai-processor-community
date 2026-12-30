@@ -113,6 +113,10 @@ def _transfer_confirmed(response: Any, assignee_id: Optional[str], team_id: Opti
     return _existing_destination_matches(conversation, assignee_id, team_id)
 
 
+class QueueReadUnavailable(Exception):
+    """Both reads failed for transient reasons."""
+
+
 async def _read_queue(client, endpoint):
     """One bounded retry of a transient read. Writes are never retried here."""
     for attempt in range(2):
@@ -124,8 +128,10 @@ async def _read_queue(client, endpoint):
                 isinstance(cause, httpx.HTTPStatusError)
                 and cause.response.status_code in (500, 502, 503, 504)
             )
-            if attempt or not transient:
+            if not transient:
                 raise
+            if attempt:
+                raise QueueReadUnavailable from exc
             logger.warning("sofia.queue_transient_read")
             await asyncio.sleep(0.5)
 
@@ -312,6 +318,7 @@ def create_transfer_to_human_tool(
                     logger.warning("sofia.queue_check_failed type=%s", type(exc).__name__)
                     return {
                         "status": "error", "queue_only": queue_only, "reason": "crm_read_unavailable",
+                        "recover_queue": isinstance(exc, QueueReadUnavailable) and bool(bound_contact),
                         "message": "Could not verify queue entry.",
                         "conversation_id": effective_conversation_id,
                     }

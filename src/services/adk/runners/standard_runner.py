@@ -162,7 +162,7 @@ def _event_has_successful_terminal_handoff(event_dict: Dict[str, Any]) -> bool:
     return False
 
 
-def _event_has_queue_result(event_dict: Dict[str, Any], *, failed: bool = False) -> bool:
+def _event_has_queue_result(event_dict: Dict[str, Any], *, failed: bool = False, recoverable: bool = False) -> bool:
     """Recognize only an explicitly confirmed queue-only transfer result."""
     content = event_dict.get("content")
     parts = content.get("parts", []) if isinstance(content, dict) else []
@@ -172,7 +172,8 @@ def _event_has_queue_result(event_dict: Dict[str, Any], *, failed: bool = False)
             continue
         response = function_response.get("response")
         if failed and isinstance(response, dict) and response.get("queue_only") is True and response.get("status") == "error":
-            return True
+            if not recoverable or response.get("recover_queue") is True:
+                return True
         if (
             isinstance(response, dict)
             and response.get("status") == "success"
@@ -609,6 +610,7 @@ class StandardRunner:
             terminal_handoff = False
             queue_handoff = False
             queue_failed = False
+            recover_queue = False
 
             try:
                 total_prompt_tokens = 0
@@ -649,6 +651,8 @@ class StandardRunner:
                         # CRM transfer tool itself returned a successful result.
                         terminal_handoff = terminal_handoff or _event_has_successful_terminal_handoff(event_dict)
                         queue_handoff = queue_handoff or _event_has_queue_result(event_dict)
+                        if is_sofia and event_dict.get("author") not in (None, "user", "system"):
+                            recover_queue = recover_queue or _event_has_queue_result(event_dict, failed=True, recoverable=True)
                         queue_failed = queue_failed or _event_has_queue_result(event_dict, failed=True)
                         
                         # Save event to memory individually (FIFO)
@@ -825,6 +829,7 @@ class StandardRunner:
                 # A2A must not turn earlier ADK notes into selectable UI artifacts.
                 "message_history": [] if is_sofia else message_history,
                 "terminal_handoff": terminal_handoff,
+                "recover_queue": recover_queue and not terminal_handoff and not queue_handoff and not is_inactivity_action,
                 "knowledge_config_sha256": config_sha256,
             }
 
