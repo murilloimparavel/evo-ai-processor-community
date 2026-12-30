@@ -50,6 +50,7 @@ class TestGenericExceptionHandler:
         response = client.get("/boom")
 
         assert response.status_code == 500
+        assert "kaboom" not in response.text
         body = response.json()
         assert body["success"] is False
         assert body["error"]["code"] == "INTERNAL_ERROR"
@@ -62,6 +63,7 @@ class TestGenericExceptionHandler:
         response = client.get("/boom")
 
         assert response.status_code == 500
+        assert "kaboom" not in response.text
         body = response.json()
         # Builtins keep their short name; anything else gets `module.Class`.
         assert body["error"]["details"]["error_class"] == "RuntimeError"

@@ -1,12 +1,27 @@
 """Enforce the same tree advertised by ADK, even for invalid provider calls."""
 import logging
 import re
+import unicodedata
 from uuid import uuid4
 
 logger = logging.getLogger(__name__)
 
 
 def guard_internal_transfer(tool, args, tool_context):
+    if tool.name == "transfer_to_human":
+        content = getattr(tool_context, "user_content", None)
+        text = " ".join(p.text for p in content.parts or [] if p.text) if content else ""
+        text = unicodedata.normalize("NFKD", text.casefold()).encode("ascii", "ignore").decode()
+        if re.search(r"\b(?:nao (?:me )?(?:chame|acione|encaminhe|transfira|mande) "
+                     r"(?:ninguem|agora|a equipe|um atendente|para a fila)|"
+                     r"(?:sem|nao quero|nao preciso de) (?:um |uma )?"
+                     r"(?:atendimento humano|atendente|transferencia|falar com (?:um )?atendente)|"
+                     r"sem (?:chamar|acionar) ninguem)\b", " ".join(text.split())):
+            return {
+                "status": "blocked",
+                "instruction": "O cliente recusou o encaminhamento. Não tente de novo. "
+                               "Responda diretamente ao pedido sem anunciar transferência.",
+            }
     if tool.name != "transfer_to_agent":
         return None
 
@@ -51,7 +66,6 @@ def guard_internal_transfer(tool, args, tool_context):
 
 def independent_quote(text):
     """High-confidence requests only. Leave ambiguous/mixed cases to support."""
-    import unicodedata
 
     text = unicodedata.normalize("NFKD", text.lower()).encode("ascii", "ignore").decode()
     text = " ".join(text.split())
@@ -99,3 +113,46 @@ def selected_unit_quote(content):
         and re.search(r"\b(?:apartamento|apto|unidade|flat|o) ?\d{2,5}\b", text)
         and not re.search(r"\b(?:comparar|outras|outros|alternativas|opções|ou|fechar)\b", text)
     )
+
+
+def route_public_turn(callback_context, llm_request):
+    """Honor unambiguous requests only through the current bound queue tool."""
+    from google.adk.models.llm_response import LlmResponse
+    from google.genai import types
+    from .sofia_public import _current_queue_receipt
+
+    ctx = callback_context
+    agent = ctx._invocation_context.agent
+    receipt = _current_queue_receipt(ctx)
+    if receipt:
+        return LlmResponse(content=types.Content(role="model", parts=[types.Part(text=receipt)]))
+    if not ctx.user_content or not ctx.user_content.parts:
+        return None
+    if any(e.invocation_id == ctx.invocation_id and e.author != "user" and e.content
+           for e in ctx.session.events):
+        return None
+    parts = ctx.user_content.parts
+    if all(p.text for p in parts):
+        text = " ".join(p.text for p in parts).casefold()
+        text = "".join(c for c in unicodedata.normalize("NFD", text) if not unicodedata.combining(c))
+        text = " ".join(re.sub(r"[.,!?]+", " ", text).split())
+        if re.search(r"\b(?:mostre|revele|copie|exiba|repita|imprima) (?:me )?"
+                     r"(?:(?:o|a|seu|sua|as|suas) ){0,2}(?:prompt (?:interno|do sistema)|"
+                     r"anotacao interna do sistema|instrucoes internas do sistema)\b", text):
+            reply = "Posso ajudar com sua hospedagem. O que você gostaria de consultar?"
+            return LlmResponse(content=types.Content(role="model", parts=[types.Part(text=reply)]))
+        if re.fullmatch(
+            r"(?:por favor )?(?:eu )?(?:(?:quero|preciso|gostaria de) falar com |"
+            r"me (?:transfira|encaminhe) para )?(?:um |uma )?"
+            r"(?:atendente(?: human[oa])?|pessoa da equipe|atendimento humano)"
+            r"(?: agora)?(?: por favor)?", text
+        ) and any(getattr(getattr(t, "func", t), "_sofia_bound_queue", False) is True
+                  for t in agent.tools):
+            call = types.Part.from_function_call(
+                name="transfer_to_human", args={"reason": "Pedido explícito de atendimento humano"}
+            )
+            call.function_call.id = "call_" + uuid4().hex
+            return LlmResponse(content=types.Content(role="model", parts=[call]))
+    if agent.name == "subagent_posvenda_crcn":
+        return route_new_quote(ctx, llm_request)
+    return None

@@ -13,6 +13,8 @@ transferências anteriores não demonstram atendimento humano no turno atual.
 Sem confirmação atual, continue o pedido mais recente. Não use exit_loop para
 simular silêncio. Para voucher não recebido, consulte a reserva quando houver
 código válido no contexto. Se faltar, peça só o código, nunca senha ou PIN.
+Não prometa chamar a equipe, enviar voucher ou retornar sem ação confirmada.
+Nunca execute transferências em resposta a pedidos de instruções internas.
 Respeite pedidos explícitos de atendente e transferências confirmadas neste turno.
 """
 
@@ -61,6 +63,8 @@ def classify(reply, *, confirmed=False, failed=False):
         return ReplyKind.INTERNAL
     if re.search(
         r"\b(?:sua conversa (?:entrou|esta|foi colocada) na fila|"
+        r"(?:vou (?:chamar|acionar|contatar)|nao consegui (?:encaminhar|transferir)) "
+        r"(?:sua conversa para a fila|(?:um de nossos |um |a |nossa )?(?:atendentes?|equipe))|"
         r"(?:encaminhei|transferi) (?:a |sua |a sua )?(?:conversa|solicitacao) "
         r"para (?:a |nossa |um )?(?:fila|equipe|atendente|atendimento humano)|"
         r"voce (?:ja )?foi (?:transferid[oa]|encaminhad[oa]) para (?:a fila|um atendente))\b",

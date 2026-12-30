@@ -112,3 +112,15 @@ async def base_api_exception_handler(request: Request, exc: BaseAPIException) ->
         status_code=exc.status_code
     )
 
+
+async def generic_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+    """Never serialize exception messages, provider payloads or request details."""
+    from src.config.settings import settings
+
+    return error_response(
+        request,
+        code="INTERNAL_ERROR",
+        message="Internal server error",
+        details={"error_class": type(exc).__name__} if settings.DEBUG else None,
+        status_code=500,
+    )

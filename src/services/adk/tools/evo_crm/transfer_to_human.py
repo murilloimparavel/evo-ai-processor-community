@@ -5,7 +5,10 @@ This tool allows agents to transfer conversations to human agents,
 following transfer rules and best practices.
 """
 
+import asyncio
 from typing import Optional, Dict, Any, List
+
+import httpx
 from google.adk.tools import FunctionTool, ToolContext
 from src.services.adk.tools.evo_crm.base import EvoCrmClient
 from src.utils.logger import setup_logger
@@ -110,6 +113,23 @@ def _transfer_confirmed(response: Any, assignee_id: Optional[str], team_id: Opti
     return _existing_destination_matches(conversation, assignee_id, team_id)
 
 
+async def _read_queue(client, endpoint):
+    """One bounded retry of a transient read. Writes are never retried here."""
+    for attempt in range(2):
+        try:
+            return await asyncio.wait_for(client.get(endpoint=endpoint), timeout=6)
+        except (httpx.HTTPError, TimeoutError) as exc:
+            cause = exc.__cause__ if isinstance(exc.__cause__, httpx.HTTPError) else exc
+            transient = isinstance(cause, (TimeoutError, httpx.TransportError)) or (
+                isinstance(cause, httpx.HTTPStatusError)
+                and cause.response.status_code in (500, 502, 503, 504)
+            )
+            if attempt or not transient:
+                raise
+            logger.warning("sofia.queue_transient_read")
+            await asyncio.sleep(0.5)
+
+
 async def _enter_queue(client, conversation_id, expected_contact=None):
     """Never repeat an ambiguous write. Require the CRM queue marker on readback."""
     path = f"/conversations/{conversation_id}"
@@ -125,7 +145,7 @@ async def _enter_queue(client, conversation_id, expected_contact=None):
             return True
     except Exception:
         logger.warning("sofia.queue_ack_missing")
-    current = _conversation_from_response(await client.get(endpoint=path))
+    current = _conversation_from_response(await _read_queue(client, path))
     attrs = (current or {}).get("additional_attributes") or {}
     return bool(
         _queue_transfer_confirmed({"data": current})
@@ -240,9 +260,7 @@ def create_transfer_to_human_tool(
 
             if queue_only:
                 try:
-                    current_response = await client.get(
-                        endpoint=f"/conversations/{effective_conversation_id}"
-                    )
+                    current_response = await _read_queue(client, f"/conversations/{effective_conversation_id}")
                     current_conversation = _conversation_from_response(current_response)
                     if bound_conversation and (
                         not current_conversation or str(current_conversation.get("id")) != bound_conversation
@@ -567,5 +585,6 @@ def create_transfer_to_human_tool(
             return await transfer_to_human(tool_context=tool_context, reason=reason)
 
         request_queue.__name__ = "transfer_to_human"
+        request_queue._sofia_bound_queue = bool(bound_contact)
         return FunctionTool(func=request_queue)
     return FunctionTool(func=transfer_to_human)

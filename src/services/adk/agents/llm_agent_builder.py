@@ -396,7 +396,7 @@ def _assemble_llm_agent(kwargs, children):
     # ADK 1.39 registers parent and peer routes during initialization only.
     # Preserve the existing transfer surface for unrelated installations.
     if kwargs["name"].endswith("_crcn"):
-        from src.services.adk.sofia_routing import guard_internal_transfer
+        from src.services.adk.sofia_routing import guard_internal_transfer, route_public_turn
         from src.services.adk.sofia_public import PUBLIC_RULE, guard_public_reply
         from src.services.adk.sofia_quotes import SOFIA, guard_model_quote
         kwargs = dict(kwargs)
@@ -408,8 +408,7 @@ def _assemble_llm_agent(kwargs, children):
             kwargs["tools"] = [
                 tool for tool in kwargs.get("tools", []) if getattr(tool, "name", None) != "exit_loop"
             ]
-            from src.services.adk.sofia_routing import route_new_quote
-            kwargs = dict(kwargs, before_model_callback=route_new_quote)
+        kwargs["before_model_callback"] = route_public_turn
 
         return LlmAgent(
             **kwargs, sub_agents=children or [], disallow_transfer_to_peers=True,

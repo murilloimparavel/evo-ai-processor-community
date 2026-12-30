@@ -18,9 +18,14 @@ _module_spec.loader.exec_module(a2a_idempotency)
 
 
 def test_processor_event_uses_only_hashed_batch_reference(caplog):
-    from src.api.a2a_routes import _log_processor_http_event
+    from src.api.a2a_routes import _log_processor_http_event, logger
 
-    _log_processor_http_event(409, "idempotency_in_progress", "message-1")
+    # The application logger intentionally does not propagate to root.
+    logger.addHandler(caplog.handler)
+    try:
+        _log_processor_http_event(409, "idempotency_in_progress", "message-1")
+    finally:
+        logger.removeHandler(caplog.handler)
     event = "\n".join(record.message for record in caplog.records)
 
     assert '"status":409' in event
