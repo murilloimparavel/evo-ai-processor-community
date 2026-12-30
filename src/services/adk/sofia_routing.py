@@ -1,5 +1,6 @@
 """Enforce the same tree advertised by ADK, even for invalid provider calls."""
 import logging
+from uuid import uuid4
 
 logger = logging.getLogger(__name__)
 
@@ -75,4 +76,5 @@ def route_new_quote(callback_context, llm_request):
     if not independent_quote(text):
         return None
     call = types.Part.from_function_call(name="transfer_to_agent", args={"agent_name": parent.name})
+    call.function_call.id = "call_" + uuid4().hex
     return LlmResponse(content=types.Content(role="model", parts=[call]))

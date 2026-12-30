@@ -95,6 +95,10 @@ def test_adk_runner_resumes_support_then_returns_to_sofia_without_loop(direct):
             content = types.Content(role="user", parts=[types.Part(text=msg)])
             events = [e async for e in runner.run_async(user_id="test", session_id=session.id, new_message=content)]
             assert events[-1].is_final_response()
+        if direct:
+            ids = [c.id for e in events if e.author == support_name for c in e.get_function_calls()]
+            assert len(ids) == 1 and ids[0] and ids[0].startswith("call_")
+            assert ids[0] in [r.id for e in events for r in e.get_function_responses()]
         await runner.close()
 
     asyncio.run(run())
