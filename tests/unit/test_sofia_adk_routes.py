@@ -17,8 +17,8 @@ def test_route_changes_without_crossing_unrelated_branches():
     support = agent("subagent_posvenda_crcn", booking)
     root = agent("sofia_orquestradora_crcn", sales, support)
     assert targets(root) == {sales.name, support.name}
-    assert targets(support) == {booking.name, sales.name, root.name}
-    assert targets(sales) == {close.name, support.name, root.name}
+    assert targets(support) == {booking.name, root.name}
+    assert targets(sales) == {close.name, root.name}
     assert targets(close) == {sales.name}
     assert targets(booking) == {support.name}
     assert close.root_agent is root and booking.root_agent is root
@@ -30,3 +30,71 @@ def test_unrelated_agents_keep_existing_transfer_scope():
     parent = agent("other", child)
     assert targets(parent) == {child.name}
     assert not targets(child)
+
+
+def test_transfer_guard_is_per_turn_and_preserves_customer_context():
+    from types import SimpleNamespace as NS
+    from google.adk.events import Event, EventActions
+    from src.services.adk.sofia_routing import guard_internal_transfer
+
+    sales = agent("subagent_reservas_crcn")
+    support = agent("subagent_posvenda_crcn")
+    root = agent("sofia_orquestradora_crcn", support, sales)
+    state = {"unit": "403", "guests": 2, "from": "2027-03-11", "to": "2027-03-14"}
+    session = NS(events=[], state=state.copy())
+    ctx = NS(session=session, invocation_id="first", _invocation_context=NS(agent=support))
+    transfer = NS(name="transfer_to_agent")
+
+    def route(target):
+        return guard_internal_transfer(transfer, {"agent_name": target.name}, ctx)
+
+    assert route(sales)["status"] == "blocked"
+    assert route(root) is None
+    session.events.append(Event(author=support.name, invocation_id="first",
+                                actions=EventActions(transfer_to_agent=root.name)))
+    ctx._invocation_context.agent = root
+    assert route(support)["allowed_targets"] == [sales.name]
+    assert route(sales) is None
+    assert guard_internal_transfer(NS(name="transfer_to_human"), {}, ctx) is None
+    assert guard_internal_transfer(NS(name="buscar_disponibilidade_crcn"), {}, ctx) is None
+    ctx.invocation_id = "second"
+    assert route(support) is None
+    assert session.state == state
+
+
+def test_adk_runner_resumes_support_then_returns_to_sofia_without_loop():
+    import asyncio
+    from google.adk.runners import InMemoryRunner
+    from google.adk.models.base_llm import BaseLlm
+    from google.adk.models.llm_response import LlmResponse
+    from google.genai import types
+
+    root_name = "sofia_orquestradora_crcn"
+    support_name = "subagent_posvenda_crcn"
+    seen = []
+
+    class Replay(BaseLlm):
+        async def generate_content_async(self, llm_request, stream=False):
+            seen.append((self.model, str(llm_request.contents)))
+            target = {1: support_name, 3: root_name, 4: support_name}.get(len(seen))
+            if target:
+                part = types.Part.from_function_call(name="transfer_to_agent", args={"agent_name": target})
+            else:
+                part = types.Part(text="Cadastro recebido." if len(seen) == 2 else "Verifiquei o 403.")
+            yield LlmResponse(content=types.Content(role="model", parts=[part]))
+
+    async def run():
+        support = _assemble_llm_agent({"name": support_name, "model": Replay(model="support")}, [])
+        root = _assemble_llm_agent({"name": root_name, "model": Replay(model="root")}, [support])
+        runner = InMemoryRunner(agent=root, app_name="qa")
+        session = await runner.session_service.create_session(app_name="qa", user_id="test")
+        for msg in ["Já preenchi o voucher.", "Nova cotação 403 de 11 a 14 de março para 2 adultos"]:
+            content = types.Content(role="user", parts=[types.Part(text=msg)])
+            events = [e async for e in runner.run_async(user_id="test", session_id=session.id, new_message=content)]
+            assert events[-1].is_final_response()
+        await runner.close()
+
+    asyncio.run(run())
+    assert [model for model, _ in seen] == ["root", "support", "support", "root", "root"]
+    assert "blocked" in seen[-1][1]
+    assert "11 a 14 de março para 2 adultos" in seen[-1][1]

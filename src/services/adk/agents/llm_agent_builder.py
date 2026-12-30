@@ -395,8 +395,13 @@ async def advanced_usage_tracker(
 def _assemble_llm_agent(kwargs, children):
     # ADK 1.39 registers parent and peer routes during initialization only.
     # Preserve the existing transfer surface for unrelated installations.
-    if children and kwargs["name"].endswith("_crcn"):
-        return LlmAgent(**kwargs, sub_agents=children)
+    if kwargs["name"].endswith("_crcn"):
+        from src.services.adk.sofia_routing import guard_internal_transfer
+
+        return LlmAgent(
+            **kwargs, sub_agents=children or [], disallow_transfer_to_peers=True,
+            before_tool_callback=guard_internal_transfer,
+        )
     agent = LlmAgent(**kwargs)
     if children:
         agent.sub_agents = children
