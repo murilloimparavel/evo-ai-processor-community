@@ -86,8 +86,13 @@ def test_adk_runner_resumes_support_then_returns_to_sofia_without_loop(direct):
                 part = types.Part(text="Cadastro recebido." if len(seen) == 2 else "Verifiquei o 403.")
             yield LlmResponse(content=types.Content(role="model", parts=[part]))
 
+    async def touch(callback_context):
+        callback_context.state["touch"] = callback_context.invocation_id
+
     async def run():
-        support = _assemble_llm_agent({"name": support_name, "model": Replay(model="support")}, [])
+        support = _assemble_llm_agent({
+            "name": support_name, "model": Replay(model="support"), "before_agent_callback": touch
+        }, [])
         root = _assemble_llm_agent({"name": root_name, "model": Replay(model="root")}, [support])
         runner = InMemoryRunner(agent=root, app_name="qa")
         session = await runner.session_service.create_session(app_name="qa", user_id="test")
@@ -117,3 +122,24 @@ def test_support_recognizes_independent_quotes_only():
                    "Vou alterar minha reserva e quero", "Problema urgente, quero"):
         assert not independent_quote(prefix + " uma nova cotação.")
     assert not independent_quote("O apartamento 403 está disponível para check-in?")
+
+
+def test_state_only_callback_does_not_consume_turn_and_specific_quote_stays_at_root():
+    from types import SimpleNamespace as NS
+    from google.genai import types
+    from google.adk.events import Event
+    from src.services.adk.sofia_routing import guard_internal_transfer, route_new_quote
+
+    support = agent("subagent_posvenda_crcn")
+    sales = agent("subagent_reservas_crcn")
+    root = agent("sofia_orquestradora_crcn", support, sales)
+    state = Event(author=support.name, invocation_id="now")
+    text = "Agora é uma nova cotação. Quero consultar o 216 do Caldas Novas Flat. Sem reservar."
+    ctx = NS(invocation_id="now", session=NS(events=[state]), _invocation_context=NS(agent=support),
+             user_content=types.Content(role="user", parts=[types.Part(text=text)]))
+    assert route_new_quote(ctx, None).content.parts[0].function_call.args["agent_name"] == root.name
+    ctx._invocation_context.agent = root
+    args = {"agent_name": sales.name}
+    assert guard_internal_transfer(NS(name="transfer_to_agent"), args, ctx)["status"] == "blocked"
+    ctx.user_content.parts[0].text = "Quero uma nova cotação para comparar o 216 e o 403."
+    assert guard_internal_transfer(NS(name="transfer_to_agent"), args, ctx) is None

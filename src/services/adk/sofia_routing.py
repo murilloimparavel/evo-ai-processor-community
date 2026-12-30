@@ -1,5 +1,6 @@
 """Enforce the same tree advertised by ADK, even for invalid provider calls."""
 import logging
+import re
 from uuid import uuid4
 
 logger = logging.getLogger(__name__)
@@ -15,6 +16,17 @@ def guard_internal_transfer(tool, args, tool_context):
     if agent.parent_agent and not agent.disallow_transfer_to_parent:
         allowed.add(agent.parent_agent.name)
     target = args.get("agent_name")
+    if (agent.name == "sofia_orquestradora_crcn" and target == "subagent_reservas_crcn"
+            and selected_unit_quote(getattr(tool_context, "user_content", None))):
+        return {
+            "status": "blocked",
+            "allowed_targets": [],
+            "instruction": (
+                "Consulta direta de unidade. Não delegue. Consulte agora com buscar_propriedade_crcn "
+                "e buscar_disponibilidade_crcn ou consultar_imovel_escolhido_crcn. "
+                "Não reutilize preços ou disponibilidade do histórico."
+            ),
+        }
     visited = set()
     for event in reversed(tool_context.session.events):
         if event.invocation_id != tool_context.invocation_id:
@@ -39,7 +51,6 @@ def guard_internal_transfer(tool, args, tool_context):
 
 def independent_quote(text):
     """High-confidence requests only. Leave ambiguous/mixed cases to support."""
-    import re
     import unicodedata
 
     text = unicodedata.normalize("NFKD", text.lower()).encode("ascii", "ignore").decode()
@@ -70,7 +81,7 @@ def route_new_quote(callback_context, llm_request):
         return None
     if not ctx.user_content:
         return None
-    if any(e.invocation_id == ctx.invocation_id and e.author != "user" for e in ctx.session.events):
+    if any(e.invocation_id == ctx.invocation_id and e.author != "user" and e.content for e in ctx.session.events):
         return None
     text = " ".join(p.text for p in ctx.user_content.parts or [] if p.text)
     if not independent_quote(text):
@@ -78,3 +89,13 @@ def route_new_quote(callback_context, llm_request):
     call = types.Part.from_function_call(name="transfer_to_agent", args={"agent_name": parent.name})
     call.function_call.id = "call_" + uuid4().hex
     return LlmResponse(content=types.Content(role="model", parts=[call]))
+
+def selected_unit_quote(content):
+    if not content:
+        return False
+    text = " ".join(p.text for p in content.parts or [] if p.text).lower()
+    return bool(
+        independent_quote(text)
+        and re.search(r"\b(?:apartamento|apto|unidade|flat|o) ?\d{2,5}\b", text)
+        and not re.search(r"\b(?:comparar|outras|outros|alternativas|opções|ou|fechar)\b", text)
+    )
