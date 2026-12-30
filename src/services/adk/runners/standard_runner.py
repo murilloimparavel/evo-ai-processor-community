@@ -315,6 +315,9 @@ class StandardRunner:
                 metadata = {}
             if is_inactivity_action:
                 self._disable_agent_tools(root_agent)
+            elif is_sofia and not protected_dispatch:
+                from src.services.adk.sofia_turn import scope_queue
+                scope_queue(root_agent, metadata, external_id, user_id)
 
             # Setup session
             adk_session_id = self.utils.create_session_id(
@@ -638,6 +641,9 @@ class StandardRunner:
                             event_dict = event.__dict__
                         event_dict = convert_sets(event_dict)
                         message_history.append(event_dict)
+                        if is_sofia and any(part.function_call or part.function_response for part in event.content.parts):
+                            # A later action supersedes an earlier agent's provisional text.
+                            final_response_text = ""
 
                         # Carry a trusted terminal-handoff signal only when the
                         # CRM transfer tool itself returned a successful result.
@@ -695,9 +701,14 @@ class StandardRunner:
                             except Exception as e:
                                 logger.debug(f"Could not save event to memory: {e}")
 
-                    event_text = _agent_event_text(event)
-                    if _sendable_text(event_text):
-                        if event.is_final_response():
+                    if is_sofia:
+                        from src.services.adk.sofia_public import visible_final
+                        candidate = visible_final(event)
+                        if _sendable_text(candidate):
+                            final_response_text = candidate
+                    else:
+                        event_text = _agent_event_text(event)
+                        if _sendable_text(event_text) and event.is_final_response():
                             final_response_text = event_text
 
                     if event.actions and event.actions.escalate:
@@ -811,7 +822,8 @@ class StandardRunner:
             logger.info("Agent execution completed successfully")
             return {
                 "final_response": final_response_text,
-                "message_history": message_history,
+                # A2A must not turn earlier ADK notes into selectable UI artifacts.
+                "message_history": [] if is_sofia else message_history,
                 "terminal_handoff": terminal_handoff,
                 "knowledge_config_sha256": config_sha256,
             }

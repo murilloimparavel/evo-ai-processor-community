@@ -110,13 +110,16 @@ def _transfer_confirmed(response: Any, assignee_id: Optional[str], team_id: Opti
     return _existing_destination_matches(conversation, assignee_id, team_id)
 
 
-async def _enter_queue(client, conversation_id):
+async def _enter_queue(client, conversation_id, expected_contact=None):
     """Never repeat an ambiguous write. Require the CRM queue marker on readback."""
     path = f"/conversations/{conversation_id}"
+    payload = {"status": "open", "bot_handoff": True, "queue_only": True}
+    if expected_contact:
+        payload["expected_contact_id"] = expected_contact
     try:
         response = await client.post(
             endpoint=f"{path}/toggle_status",
-            json_data={"status": "open", "bot_handoff": True, "queue_only": True},
+            json_data=payload,
         )
         if _queue_transfer_confirmed(response):
             return True
@@ -127,6 +130,7 @@ async def _enter_queue(client, conversation_id):
     return bool(
         _queue_transfer_confirmed({"data": current})
         and str(current.get("id")) == str(conversation_id)
+        and (not expected_contact or str((current.get("contact") or {}).get("id")) == expected_contact)
         and attrs.get("sofia_queue_since")
     )
 
@@ -155,6 +159,8 @@ def _existing_destination_matches(
 def create_transfer_to_human_tool(
     transfer_rules: Optional[List[Dict[str, Any]]] = None,
     queue_only: bool = False,
+    bound_conversation: Optional[str] = None,
+    bound_contact: Optional[str] = None,
 ) -> FunctionTool:
     """Create the transfer_to_human tool for transferring conversations to human agents.
 
@@ -222,6 +228,9 @@ def create_transfer_to_human_tool(
             )
 
             # Validate required parameters
+            if queue_only and bound_conversation:
+                # The runner validated both envelope identities for this invocation.
+                effective_conversation_id = bound_conversation
             if not effective_conversation_id:
                 return {
                     "status": "error", "queue_only": queue_only,
@@ -235,6 +244,12 @@ def create_transfer_to_human_tool(
                         endpoint=f"/conversations/{effective_conversation_id}"
                     )
                     current_conversation = _conversation_from_response(current_response)
+                    if bound_conversation and (
+                        not current_conversation or str(current_conversation.get("id")) != bound_conversation
+                        or not bound_contact or str((current_conversation.get("contact") or {}).get("id")) != bound_contact
+                    ):
+                        return {"status": "error", "queue_only": True, "reason": "identity_mismatch",
+                                "message": "CRM conversation identity was not confirmed."}
                     if not current_conversation or current_conversation.get("status") not in ("pending", "open"):
                         return {
                             "status": "error", "queue_only": queue_only,
@@ -255,7 +270,12 @@ def create_transfer_to_human_tool(
                             "assignee_id": current_conversation.get("assignee_id"),
                             "team_id": current_conversation.get("team_id"),
                         }
-                    if not await _enter_queue(client, effective_conversation_id):
+                    # A repeated request after a confirmed write needs only the GET.
+                    already_queued = (
+                        bound_conversation and _queue_transfer_confirmed({"data": current_conversation})
+                        and (current_conversation.get("additional_attributes") or {}).get("sofia_queue_since")
+                    )
+                    if not already_queued and not await _enter_queue(client, effective_conversation_id, bound_contact):
                         return {
                             "status": "error", "queue_only": queue_only,
                             "message": "CRM did not confirm the conversation open and unassigned in the human queue.",
@@ -270,9 +290,10 @@ def create_transfer_to_human_tool(
                         "terminal_handoff": True,
                         "queue_only": True,
                     }
-                except Exception:
+                except Exception as exc:
+                    logger.warning("sofia.queue_check_failed type=%s", type(exc).__name__)
                     return {
-                        "status": "error", "queue_only": queue_only,
+                        "status": "error", "queue_only": queue_only, "reason": "crm_read_unavailable",
                         "message": "Could not verify queue entry.",
                         "conversation_id": effective_conversation_id,
                     }
@@ -540,4 +561,11 @@ def create_transfer_to_human_tool(
             "Place the current conversation in the shared human queue. Provide only the reason. "
             "Do not select any agent, route or team. Wait for confirmation before announcing queue entry."
         )
+    if queue_only and bound_conversation:
+        async def request_queue(reason: str, tool_context: ToolContext) -> Dict[str, Any]:
+            """Solicite a fila humana nesta conversa. Informe só o motivo, sem dados pessoais."""
+            return await transfer_to_human(tool_context=tool_context, reason=reason)
+
+        request_queue.__name__ = "transfer_to_human"
+        return FunctionTool(func=request_queue)
     return FunctionTool(func=transfer_to_human)

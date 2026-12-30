@@ -861,6 +861,13 @@ def extract_metadata_from_request(params: Dict[str, Any]) -> Dict[str, Any]:
         if part and "metadata" in part:
             metadata.update(part["metadata"])
 
+    # Attachments and message parts cannot override the CRM identity envelope.
+    for key in ("evoai_crm_data", "conversation_id", "conversationId"):
+        if isinstance(request_metadata, dict) and key in request_metadata:
+            metadata[key] = request_metadata[key]
+        else:
+            metadata.pop(key, None)
+
     # The event identifies the trusted request path. Nested message metadata
     # must not turn an inactivity action into an ordinary tool-enabled run.
     if isinstance(request_metadata, dict) and "evoai_crm_event" in request_metadata:
@@ -1480,6 +1487,7 @@ async def handle_message_stream(
                 db=db,
                 session_id=None,  # Let create_session_id build it as {display_id}_{agent_id}
                 files=files if files else None,
+                metadata=extract_metadata_from_request(params),
                 user_id=user_id,  # Pass contact_id as user_id
             ):
                 # Parse chunk and convert to A2A format

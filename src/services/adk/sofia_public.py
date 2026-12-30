@@ -28,6 +28,12 @@ _INTERNAL = re.compile(
     r"(?:sem|nao devo) (?:enviar )?resposta (?:ao|para o) (?:cliente|hospede)|"
     r"(?:transfer_to_human|transfer_to_agent|exit_loop|system-data|crcn_humano_atendendo)|"
     r"(?:a ia|o bot) (?:deve|nao deve|seja reativad[oa])|"
+    r"(?:evo_structured|function_call|function_response|terminal_handoff|queue_only|"
+    r"tool_context|thought_signature|agent escalated|system prompt|system_data|"
+    r"consultar_reserva_crcn|buscar_disponibilidade_crcn|registrar_manutencao_crcn)|"
+    r"(?:nao (?:devo|vou|posso|irei) (?:mais )?(?:responder|interagir|prosseguir) "
+    r"(?:com (?:o |a )?(?:cliente|hospede)|nesta conversa)|"
+    r"aguardando (?:a )?retomada (?:da|pela) ia)|"
     r"(?:nota interna|instrucao interna|subagent_\w+|sofia_orquestradora_crcn))\b"
 )
 
@@ -47,6 +53,12 @@ def classify(reply, *, confirmed=False, failed=False):
         return ReplyKind.QUEUE_UNVERIFIED
     normalized = unicodedata.normalize("NFKD", reply.casefold()).encode("ascii", "ignore").decode()
     normalized = " ".join(normalized.split())
+    if re.search(r"</?(?:think(?:ing)?|analysis|system|tool_call|internal|reasoning)\b|"
+                 r"\b(?:[a-z_]+_crcn|crcn_[a-z_]+)\b|"
+                 r"\b(?:traceback \(most recent call last\)|crm api request failed|"
+                 r"called exit.loop|i.ve ended the loop|i should not respond|do not reply to the guest)\b",
+                 normalized):
+        return ReplyKind.INTERNAL
     if re.search(
         r"\b(?:sua conversa (?:entrou|esta|foi colocada) na fila|"
         r"(?:encaminhei|transferi) (?:a |sua |a sua )?(?:conversa|solicitacao) "
@@ -87,7 +99,7 @@ def _current_queue_receipt(context):
         return None
     failed = False
     for event in reversed(context.session.events):
-        if event.invocation_id != invocation:
+        if event.invocation_id != invocation or getattr(event, "author", None) in ("user", "system"):
             continue
         if not event.content or not any(p.function_response for p in event.content.parts or []):
             continue
@@ -96,6 +108,19 @@ def _current_queue_receipt(context):
             return _queue_reply("", True, False)
         failed = failed or _event_has_queue_result(data, failed=True)
     return _queue_reply("", False, True) if failed else None
+
+
+def visible_final(event):
+    """User text, partials, tools and control events are never public candidates."""
+    if getattr(event, "partial", False) or getattr(event, "author", None) in ("user", "system"):
+        return ""
+    content = getattr(event, "content", None)
+    if not content or content.role != "model" or not event.is_final_response():
+        return ""
+    parts = content.parts or []
+    if any(p.function_call or p.function_response for p in parts):
+        return ""
+    return "".join(p.text or "" for p in parts if not p.thought).strip()
 
 
 def guard_public_reply(callback_context, llm_response):
