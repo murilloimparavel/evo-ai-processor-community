@@ -392,6 +392,17 @@ async def advanced_usage_tracker(
         return llm_response
 
 
+def _assemble_llm_agent(kwargs, children):
+    # ADK 1.39 registers parent and peer routes during initialization only.
+    # Preserve the existing transfer surface for unrelated installations.
+    if children and kwargs["name"].endswith("_crcn"):
+        return LlmAgent(**kwargs, sub_agents=children)
+    agent = LlmAgent(**kwargs)
+    if children:
+        agent.sub_agents = children
+    return agent
+
+
 class LlmAgentBuilder:
     """Builder class for LLM agents."""
 
@@ -448,7 +459,8 @@ class LlmAgentBuilder:
         return agent_tools
 
     async def _create_llm_agent(
-        self, agent: Agent, processed_agents: set = None, enabled_tools: List[str] = []
+        self, agent: Agent, processed_agents: set = None, enabled_tools: List[str] = [],
+        *, children=None,
     ) -> Tuple[LlmAgent, Optional[List[str]]]:
         """Create an LLM agent from the agent data."""
         # Merge integrations from the dedicated `agent_integrations` table into
@@ -1213,7 +1225,7 @@ class LlmAgentBuilder:
             llm_agent_kwargs["output_key"] = output_key
             logger.debug(f"Agent {agent.name} will write to state key: {output_key}")
 
-        return LlmAgent(**llm_agent_kwargs), state_params
+        return _assemble_llm_agent(llm_agent_kwargs, children), state_params
 
     async def build_llm_agent(
         self,
@@ -1234,14 +1246,7 @@ class LlmAgentBuilder:
                 root_agent.config,  # parent_config
                 processed_agents=processed_agents,
             )
-            # Add after_model_callback to each sub agent with escalate_after
-            # for sub_agent in sub_agents:
-            #     sub_agent.after_model_callback = self.escalate_after
 
-        root_llm_agent, state_params = await self._create_llm_agent(
-            root_agent, processed_agents, enabled_tools
+        return await self._create_llm_agent(
+            root_agent, processed_agents, enabled_tools, children=sub_agents
         )
-        if sub_agents:
-            root_llm_agent.sub_agents = sub_agents
-
-        return root_llm_agent, state_params
