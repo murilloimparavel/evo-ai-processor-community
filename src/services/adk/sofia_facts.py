@@ -11,6 +11,70 @@ def _stay(start, end):
         return False
 
 
+_MONTHS = "janeiro fevereiro março abril maio junho julho agosto setembro outubro novembro dezembro".split()
+_MONTH = "|".join(_MONTHS + [m[:3] for m in _MONTHS])
+_DATE = re.compile(
+    rf"\b(?:(\d{{4}})-(\d{{2}})-(\d{{2}})|(\d{{1,2}})[/.](\d{{1,2}})(?:[/.](\d{{4}}|\d{{2}}))?"
+    rf"|(\d{{1,2}}) (?:de )?({_MONTH})\.?(?: (?:de )?(\d{{4}}))?)\b", re.I
+)
+_COUNTS = re.compile(r"\b(\d+)\s*(adultos?|crianças?|criancas?|bebês?|bebes?|pessoas?|hóspedes?|hospedes?)\b", re.I)
+
+
+def _party_matches(text, people):
+    words = {"um": 1, "uma": 1, "dois": 2, "duas": 2, "três": 3, "tres": 3, "quatro": 4,
+             "cinco": 5, "seis": 6, "sete": 7, "oito": 8, "nove": 9, "dez": 10}
+    text = re.sub(r"\b(" + "|".join(words) + r")\b", lambda match: str(words[match[1]]), text.casefold())
+    totals, groups = [], {}
+    for count, category in _COUNTS.findall(text):
+        if category.startswith(("pessoa", "h")):
+            totals.append(int(count))
+        else:
+            key = category[0]  # adulto, criança, bebê
+            if key in groups:
+                return False
+            groups[key] = int(count)
+    if any(n != people for n in totals):
+        return False
+    if groups and sum(groups.values()) != people:
+        return False
+    # Ages are not counts. Never infer an unnumbered child from the ages.
+    rest = _COUNTS.sub("", text)
+    return not re.search(r"\b(?:adultos?|crianças?|criancas?|bebês?|bebes?)\b", rest, re.I)
+
+
+def _period_matches(text, start, end):
+    text = " ".join(text.casefold().split())
+    text = re.sub(r"\b(\d{1,2})-(\d{1,2})-(\d{4})\b", r"\1/\2/\3", text)
+    spans = list(_DATE.finditer(text))
+    expected = []
+    for match in spans:
+        iso_y, iso_m, iso_d, day, month, year, d, m, y = match.groups()
+        if m:
+            month = next(i for i, name in enumerate(_MONTHS, 1) if name.startswith(m))
+        year = iso_y or year or y
+        if year and len(year) == 2:
+            year = "20" + year
+        expected.append((int(year) if year else None, int(iso_m or month), int(iso_d or day or d)))
+    if len(expected) == 1:
+        left = text[:spans[0].start()]
+        short = re.search(r"\b(\d{1,2})\s*(?:a|até|[-–])\s*$", left)
+        if short:
+            expected.insert(0, (*expected[0][:2], int(short[1])))
+    if not expected:
+        if re.search(r"\b(?:amanhã|amanha|hoje|feriado|fim de semana|próxim[oa])\b", text):
+            return False
+        return not re.search(r"\b\d{1,2}\s*(?:a|até|[-–])\s*\d{1,2}\b", text)
+    if len(expected) != 2:
+        return False
+    if not all(d[0] for d in expected) and (date.fromisoformat(end) - date.fromisoformat(start)).days > 365:
+        return False
+    for (year, month, day), value in zip(expected, (start, end)):
+        actual = date.fromisoformat(value)
+        if (month, day) != (actual.month, actual.day) or (year is not None and year != actual.year):
+            return False
+    return True
+
+
 def unit_answer(message, data):
     unit = re.search(r"\b(?:apartamento|apto|unidade|flat)\s*(\d{2,5})\b", message, re.I)
     if not unit or re.search(r"\b(?:comparar|alternativas|outras|outros|ou)\b", message, re.I):
@@ -21,16 +85,10 @@ def unit_answer(message, data):
     start, end, people = (period.get(k) for k in ("check_in", "check_out", "hospedes"))
     if not _stay(start, end) or type(people) is not int or people < 1:
         return "Quais datas de entrada e saída e quantos hóspedes devo consultar?"
-    guests = re.search(r"\b(\d+) (?:adultos?|pessoas?|hóspedes?)\b", message, re.I)
-    dates = re.search(r"\b(\d{1,2})\s+a\s+(\d{1,2}) de (\w+) de (\d{4})\b", message, re.I)
-    months = "janeiro fevereiro março abril maio junho julho agosto setembro outubro novembro dezembro".split()
-    if guests and int(guests[1]) != people:
-        return "O número de hóspedes da consulta divergiu do pedido. Pode confirmar o total de pessoas?"
-    if dates and dates[3].lower() in months:
-        month = months.index(dates[3].lower()) + 1
-        expected = tuple(f"{dates[4]}-{month:02}-{int(day):02}" for day in dates.group(1, 2))
-        if (start, end) != expected:
-            return "O período retornado divergiu do pedido. Pode confirmar as datas de entrada e saída?"
+    if not _party_matches(message, people):
+        return "Pode confirmar o total de hóspedes, incluindo adultos e crianças?"
+    if not _period_matches(message, start, end):
+        return "Pode confirmar as datas de entrada e saída, incluindo o ano?"
     matches = []
     for item in data["opcoes"]:
         if not isinstance(item, dict):

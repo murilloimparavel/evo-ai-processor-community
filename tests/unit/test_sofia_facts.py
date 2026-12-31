@@ -69,3 +69,62 @@ def test_explicit_confirmation_only_after_own_question(lookup):
     events[-1].content.parts[0].text = question
     events[-1].timestamp -= 700
     assert current_facts(ctx) is None
+
+
+@pytest.mark.parametrize("period", [
+    "11 a 14 de março de 2099", "11/03 a 14/03/2099", "11/03/99 até 14/03/99",
+    "11/03/2099 - 14/03/2099", "2099-03-11 a 2099-03-14", "11.03 a 14.03",
+    "11 mar a 14 mar 2099", "de 11 até 14/03/2099", "11/03–14/03", "11-03-2099 a 14-03-2099",
+])
+def test_various_periods(quote, period):
+    assert LINK in unit_answer(f"Apto 403 do Flat Azul {period} para 2 adultos", quote)
+
+
+@pytest.mark.parametrize("period", [
+    "12/03 a 14/03/2099", "11 a 13 de março de 2099", "11/03/2098 até 14/03/2099",
+    "11/03/2099 - 14/04/2099", "2099-03-11 a 2099-04-14", "31.02 a 14.03",
+    "11 mar a 15 mar 2099", "de 11 até 15/03/2099", "11 a 14", "14/03 a 11/03", "amanhã", "12-03-2099 a 14-03-2099",
+])
+def test_no_quote_on_mismatch(quote, period):
+    assert "https" not in unit_answer(f"Apto 403 do Flat Azul {period} para 2 adultos", quote)
+
+
+@pytest.mark.parametrize("group,total", [
+    ("2 adultos e 2 crianças de 5 e 8 anos", 4),
+    ("dois adultos e uma criança", 3), ("duas crianças e três adultos", 5),
+    ("1 adulto + 1 criança", 2), ("2 adultos, 1 criança e 1 bebê", 4),
+    ("4 pessoas, 2 adultos e 2 crianças", 4), ("2 crianças e 3 adultos", 5),
+    ("3 hóspedes, 2 adultos e 1 crianca", 3),
+])
+def test_count_every_guest(quote, group, total):
+    message = REQUEST.replace("2 adultos", group)
+    quote["periodo"]["hospedes"] = total
+    link = LINK.replace("persons=2", f"persons={total}")
+    quote["opcoes"][0]["link_reserva"] = link
+    assert link in unit_answer(message, quote)
+    quote["periodo"]["hospedes"] = total - 1
+    quote["opcoes"][0]["link_reserva"] = link.replace(f"persons={total}", f"persons={total - 1}")
+    assert "https" not in unit_answer(message, quote)
+
+
+@pytest.mark.parametrize("group", ["2 adultos e crianças", "2 pessoas, 2 adultos e 1 criança",
+                                    "2 adultos ou 3 adultos", "2 adultos e um bebê"])
+def test_no_quote_on_unclear_party(quote, group):
+    assert "https" not in (unit_answer(REQUEST.replace("2 adultos", group), quote) or "")
+
+
+@pytest.mark.parametrize("period", ["30/12/2099 a 02/01/2100", "30 dez 2099 até 2 jan 2100",
+                                    "30/12 a 02/01/2100", "2099-12-30 a 2100-01-02"])
+def test_cross_year(quote, period):
+    quote["periodo"].update(check_in="2099-12-30", check_out="2100-01-02")
+    url = LINK.replace("2099-03-11", "2099-12-30").replace("2099-03-14", "2100-01-02")
+    quote["opcoes"][0]["link_reserva"] = url
+    assert url in unit_answer(f"Apto 403 do Flat Azul {period} para um adulto e uma criança", quote)
+
+
+def test_queue_signal_never_combined_with_success():
+    from src.api.a2a_routes import build_a2a_artifacts
+    for success in (True, False):
+        artifacts = build_a2a_artifacts("ok", terminal_handoff=success, recover_queue=True)
+        signals = [part["data"] for item in artifacts for part in item["parts"] if part["type"] == "data"]
+        assert signals == [{"terminal_handoff" if success else "sofia_queue_recovery": True}]

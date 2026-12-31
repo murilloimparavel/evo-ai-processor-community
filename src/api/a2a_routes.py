@@ -913,6 +913,7 @@ def build_a2a_artifacts(
     final_response: str,
     structured: Optional[Dict[str, Any]] = None,
     terminal_handoff: bool = False,
+    recover_queue: bool = False,
 ) -> List[Dict[str, Any]]:
     artifacts: List[Dict[str, Any]] = [
         {
@@ -920,6 +921,11 @@ def build_a2a_artifacts(
             "parts": [{"type": "text", "text": final_response}],
         }
     ]
+
+    if recover_queue and not terminal_handoff:
+        artifacts.append({"artifactId": str(uuid.uuid4()), "parts": [
+            {"type": "data", "data": {"sofia_queue_recovery": True}}
+        ]})
 
     if not structured:
         if terminal_handoff:
@@ -1327,11 +1333,8 @@ async def handle_message_send(
             final_response,
             None if protected else structured,
             terminal_handoff=result.get("terminal_handoff") is True,
+            recover_queue=not protected and result.get("recover_queue") is True,
         )
-        if not protected and result.get("recover_queue") is True:
-            artifacts.append({"artifactId": str(uuid.uuid4()), "parts": [
-                {"type": "data", "data": {"sofia_queue_recovery": True}}
-            ]})
         if protected:
             from src.services.knowledge_runtime.retrieval import response_proof
             proof = response_proof(protected, final_response, result.get('knowledge_config_sha256') or '')
