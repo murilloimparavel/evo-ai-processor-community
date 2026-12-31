@@ -65,9 +65,10 @@ def classify(reply, *, confirmed=False, failed=False):
                  normalized):
         return ReplyKind.INTERNAL
     if re.search(
-        r"\b(?:sua conversa (?:entrou|esta|foi colocada) na fila|"
+        r"\b(?:(?:sua conversa|sua solicitacao|seu pedido|voce) (?:ja )?"
+        r"(?:(?:entrou|esta|foi colocad[oa]) na fila|foi encaminhad[oa] para a fila)|"
         r"(?:vou (?:chamar|acionar|contatar)|nao consegui (?:encaminhar|transferir)) "
-        r"(?:sua conversa para a fila|(?:um de nossos |um |a |nossa )?(?:atendentes?|equipe))|"
+        r"(?:sua (?:conversa|solicitacao) para a fila|(?:um de nossos |um |a |nossa )?(?:atendentes?|equipe))|"
         r"(?:encaminhei|transferi) (?:a |sua |a sua )?(?:conversa|solicitacao) "
         r"para (?:a |nossa |um )?(?:fila|equipe|atendente|atendimento humano)|"
         r"voce (?:ja )?foi (?:transferid[oa]|encaminhad[oa]) para (?:a fila|um atendente))\b",
@@ -83,6 +84,13 @@ def public_reply(message, reply):
     kind = classify(reply)
     if kind is ReplyKind.QUEUE_UNVERIFIED:
         logger.warning("sofia.unverified_handoff_claim")
+        if re.search(r"\b(?:pagamento|pagar|paguei|pix|cobrança)\b", message, re.I):
+            return ("Para conferir o pagamento com segurança, não pague novamente se já fez a transação. "
+                    "A dúvida é sobre um valor já pago ou sobre o saldo que falta pagar?")
+        if re.search(r"\b(?:disponibilidade|dispon[ií]vel|cotaç[aã]o|orçamento)\b|"
+                     r"\bdia \d{1,2} (?:a|ao|até) (?:dia )?\d{1,2}\b", message, re.I):
+            if not re.search(r"\b(?:adultos?|crianças?|hóspedes?|pessoas?|casal|somos)\b", message, re.I):
+                return "Para consultar a disponibilidade nesse período, quantos hóspedes serão, incluindo crianças?"
         return "Ainda não tenho confirmação de entrada na fila de atendimento humano."
     if kind is ReplyKind.PUBLIC:
         return reply

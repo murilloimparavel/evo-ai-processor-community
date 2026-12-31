@@ -178,3 +178,34 @@ def test_adk_queue_confirmation_cannot_cross_turns():
     assert "voucher" in guard_public_reply(ctx, response).content.parts[0].text
     event.invocation_id = "now"
     assert "entrou na fila" in guard_public_reply(ctx, response).content.parts[0].text
+
+
+@pytest.mark.parametrize("claim", [
+    "Sua conversa já está na fila de atendimento humano. Assim que a equipe assumir, dará continuidade.",
+    "Você já está na fila de atendimento humano.",
+    "Seu pedido já está na fila.",
+    "Sua solicitação foi encaminhada para a fila.",
+])
+def test_availability_without_queue_receipt(claim):
+    from src.services.adk.sofia_public import ReplyKind, classify
+    assert classify(claim) is ReplyKind.QUEUE_UNVERIFIED
+    for request in ("Tem apartamento disponível de 01 a 03?", "Do dia 02 ao dia 04"):
+        safe = public_reply(request, claim)
+        assert "hóspedes" in safe and "fila" not in safe
+    assert "quantos" not in public_reply("Cotação para 2 adultos", claim).lower()
+
+
+@pytest.mark.parametrize("claim", [
+    "Não consegui encaminhar sua conversa para a fila de atendimento humano agora.",
+    "Não consegui encaminhar sua solicitação para a fila de atendimento humano.",
+    "Não consigo processar o pagamento e não consegui encaminhar sua conversa para a fila.",
+])
+def test_payment_without_queue_receipt(claim):
+    safe = public_reply("Preciso finalizar o pagamento da hospedagem", claim)
+    assert "pagamento" in safe and "fila" not in safe and "encaminh" not in safe
+    assert "não pague novamente" in safe.lower()
+
+
+def test_queue_reference_outside_handoff_is_preserved():
+    text = "A entrada no parque está sujeita à fila da bilheteria."
+    assert public_reply("Como funciona o acesso?", text) == text
