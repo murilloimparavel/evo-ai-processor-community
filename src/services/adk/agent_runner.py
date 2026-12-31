@@ -30,6 +30,7 @@
 from google.adk.sessions import DatabaseSessionService
 from google.adk.memory.base_memory_service import BaseMemoryService
 from google.adk.artifacts.in_memory_artifact_service import InMemoryArtifactService
+from src.services.adk.maintenance_media import attachment_scope
 from src.services.session_write_guard import session_write_guard
 from src.services.adk.runners.standard_runner import StandardRunner
 from src.services.adk.runners.streaming_runner import StreamingRunner
@@ -54,20 +55,21 @@ async def run_agent(
 ) -> Dict[str, Any]:
     """Execute a non-streaming agent request."""
     async with session_write_guard(session_id or f"{external_id}_{agent_id}"):
-        runner = StandardRunner(db)
-        return await runner.run_agent(
-            agent_id=agent_id,
-            external_id=external_id,
-            message=message,
-            session_service=session_service,
-            artifacts_service=artifacts_service,
-            memory_service=memory_service,
-            session_id=session_id,
-            timeout=timeout,
-            files=files,
-            metadata=metadata,
-            user_id=user_id,
-        )
+        with attachment_scope(files):
+            runner = StandardRunner(db)
+            return await runner.run_agent(
+                agent_id=agent_id,
+                external_id=external_id,
+                message=message,
+                session_service=session_service,
+                artifacts_service=artifacts_service,
+                memory_service=memory_service,
+                session_id=session_id,
+                timeout=timeout,
+                files=files,
+                metadata=metadata,
+                user_id=user_id,
+            )
 
 
 async def run_agent_stream(
@@ -86,21 +88,22 @@ async def run_agent_stream(
 ) -> AsyncGenerator[str, None]:
     """Execute the agent with streaming of events."""
     async with session_write_guard(session_id or f"{external_id}_{agent_id}"):
-        runner = StreamingRunner(db)
-        async for event in runner.run_agent_stream(
-            agent_id=agent_id,
-            external_id=external_id,
-            message=message,
-            session_service=session_service,
-            artifacts_service=artifacts_service,
-            memory_service=memory_service,
-            session_id=session_id,
-            files=files,
-            timeout=timeout,
-            metadata=metadata,
-            user_id=user_id,
-        ):
-            yield event
+        with attachment_scope(files):
+            runner = StreamingRunner(db)
+            async for event in runner.run_agent_stream(
+                agent_id=agent_id,
+                external_id=external_id,
+                message=message,
+                session_service=session_service,
+                artifacts_service=artifacts_service,
+                memory_service=memory_service,
+                session_id=session_id,
+                files=files,
+                timeout=timeout,
+                metadata=metadata,
+                user_id=user_id,
+            ):
+                yield event
 
 
 async def run_agent_live(
