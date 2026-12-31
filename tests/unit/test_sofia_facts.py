@@ -128,3 +128,19 @@ def test_queue_signal_never_combined_with_success():
         artifacts = build_a2a_artifacts("ok", terminal_handoff=success, recover_queue=True)
         signals = [part["data"] for item in artifacts for part in item["parts"] if part["type"] == "data"]
         assert signals == [{"terminal_handoff" if success else "sofia_queue_recovery": True}]
+
+
+@pytest.mark.parametrize("message,blocked", [
+    ("Nova cotação de 11 a 13 de dezembro de 2020, sem atendimento humano.", True),
+    ("Está disponível de 2020-02-01 a 2020-02-02?", True),
+    ("Cotação para 10/01/2020 até 13/01/2020", True),
+    ("Quero o recibo da cotação de 11 a 13 de dezembro de 2020", False),
+    ("Cotação de 11 a 13 de dezembro de 2099", False),
+    ("Cotação de 11 a 13 de dezembro", False),
+    ("Cotação de 30/02/2020 a 02/03/2020", False),
+    ("Cotação de 11/03/2020 a 14/03/2020 ou 11/03/2099 a 14/03/2099", False),
+    ("Quero falar com um atendente sobre a cotação de 11/03/2020 a 14/03/2020", False),
+])
+def test_expired_quote(message, blocked):
+    from src.services.adk.sofia_facts import expired_quote
+    assert expired_quote(message) is blocked

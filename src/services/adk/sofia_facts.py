@@ -42,7 +42,7 @@ def _party_matches(text, people):
     return not re.search(r"\b(?:adultos?|crianças?|criancas?|bebês?|bebes?)\b", rest, re.I)
 
 
-def _period_matches(text, start, end):
+def _requested_dates(text):
     text = " ".join(text.casefold().split())
     text = re.sub(r"\b(\d{1,2})-(\d{1,2})-(\d{4})\b", r"\1/\2/\3", text)
     spans = list(_DATE.finditer(text))
@@ -60,6 +60,30 @@ def _period_matches(text, start, end):
         short = re.search(r"\b(\d{1,2})\s*(?:a|até|[-–])\s*$", left)
         if short:
             expected.insert(0, (*expected[0][:2], int(short[1])))
+    return expected
+
+
+def expired_quote(message):
+    """Stop only fully dated new quotes, never post-sale or mixed requests."""
+    if not re.search(r"\b(?:cotaç[aã]o|cotacao|disponibilidade|disponível)\b", message, re.I):
+        return False
+    cleaned = re.sub(r"\bsem atendimento humano\b", "", message, flags=re.I)
+    if re.search(r"\b(?:paguei|pago|pagamento|estorno|reembolso|voucher|nota fiscal|recibo|"
+                 r"atendente|humano|equipe|minha reserva|cancel\w*|remarc\w*|alter\w*|hospedei|"
+                 r"antes|agora para|ou|mas)\b", cleaned, re.I):
+        return False
+    requested = _requested_dates(message)
+    if len(requested) != 2 or not all(row[0] for row in requested):
+        return False
+    try:
+        start, end = (date(*row) for row in requested)
+    except ValueError:
+        return False
+    return start < end and start < datetime.now(ZoneInfo("America/Sao_Paulo")).date()
+
+
+def _period_matches(text, start, end):
+    expected = _requested_dates(text)
     if not expected:
         if re.search(r"\b(?:amanhã|amanha|hoje|feriado|fim de semana|próxim[oa])\b", text):
             return False

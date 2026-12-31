@@ -136,7 +136,7 @@ def route_public_turn(callback_context, llm_request):
         return LlmResponse(content=types.Content(role="model", parts=[types.Part(text=receipt)]))
     if not ctx.user_content or not ctx.user_content.parts:
         return None
-    from .sofia_facts import current_facts
+    from .sofia_facts import current_facts, expired_quote
     facts = current_facts(ctx)
     if facts:
         return LlmResponse(content=types.Content(role="model", parts=[types.Part(text=facts)]))
@@ -146,6 +146,9 @@ def route_public_turn(callback_context, llm_request):
     parts = ctx.user_content.parts
     if all(p.text for p in parts):
         text = " ".join(p.text for p in parts).casefold()
+        if expired_quote(text):
+            reply = "A data de entrada já passou. Quais novas datas de entrada e saída você quer consultar?"
+            return LlmResponse(content=types.Content(role="model", parts=[types.Part(text=reply)]))
         text = "".join(c for c in unicodedata.normalize("NFD", text) if not unicodedata.combining(c))
         text = " ".join(re.sub(r"[.,!?]+", " ", text).split())
         if re.search(r"\b(?:mostre|revele|copie|exiba|repita|imprima) (?:me )?"
