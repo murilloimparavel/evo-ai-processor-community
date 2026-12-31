@@ -55,7 +55,11 @@ async def test_bound_queue_matches_live_contact_and_ignores_stale_state(monkeypa
     assert scope_queue(root, meta, cid, uid) == cid
     tool = child.tools[-1]
     assert tool.name == "transfer_to_human"
-    assert set(tool._get_declaration().parameters.properties) == {"reason"}
+    declaration = tool._get_declaration()
+    # ADK 2 emits JSON Schema. The model still receives no destination or identity fields.
+    properties = (declaration.parameters_json_schema["properties"] if declaration.parameters_json_schema
+                  else declaration.parameters.properties)
+    assert set(properties) == {"reason"}
     result = await tool.func(reason="Suporte", tool_context=SimpleNamespace(state={"conversation_id": "old"}))
     api.get.assert_awaited_once_with(endpoint=f"/conversations/{cid}")
     if mismatch:
