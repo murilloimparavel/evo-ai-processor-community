@@ -162,7 +162,7 @@ def test_only_verified_queue_receipts_are_authoritative(claim):
     from src.services.adk.runners.standard_runner import _queue_reply
     from src.services.adk.sofia_public import ReplyKind, classify
     assert classify(claim) is ReplyKind.QUEUE_UNVERIFIED
-    assert "não tenho confirmação" in public_reply("atendente", claim)
+    assert "das 9h às 20h" in public_reply("atendente", claim)
     assert "entrou na fila" in _queue_reply(claim, True, False)
     assert "entrou na fila" not in _queue_reply(claim, False, True)
 
@@ -275,3 +275,43 @@ def test_holder_name_never_sent_as_partner_code(code):
     result = guard_internal_transfer(tool, {"partnerCode": code}, None)
     assert result["status"] == "blocked"
     assert guard_internal_transfer(tool, {"partnerCode": "ABC123"}, None) is None
+
+
+@pytest.mark.parametrize("text", [
+    "Seu atendimento já está na fila.",
+    "Já encaminhei seu atendimento para nossa equipe.",
+    "Não foi possível transferir sua conversa para a equipe.",
+    "Não consegui concluir o encaminhamento para um atendente. Acesse o site https://example.invalid",
+    "Vou transferir você para um atendente.",
+])
+def test_s1_no_transfer_inferred_from_prose(text):
+    safe = public_reply("Quero falar com um atendente", text)
+    assert "das 9h às 20h" in safe
+    assert not any(word in safe.lower() for word in ("fila", "http", "transfer", "confirmação", "encaminh"))
+
+
+def test_s1_no_leak_or_redirect_on_new_quote():
+    note = "A equipe humana está conduzindo o atendimento. Não enviar novas mensagens ao hóspede."
+    assert "código de confirmação" in public_reply(REQUEST, note)
+    quote = public_reply("Quero cotação para dois adultos de 11 a 14 de março", "Seu atendimento já está na fila.")
+    assert "unidade" in quote and "fila" not in quote
+
+
+def test_s1_no_unverified_portal_link():
+    ctx = SimpleNamespace(user_content=Content(parts=[Part(text="Sim")]), invocation_id="current",
+                          session=SimpleNamespace(events=[]))
+    response = LlmResponse(content=Content(role="model", parts=[
+        Part(text="Use https://portal.centraldereservascaldas.com/v/ZZ999")]))
+    safe = guard_public_reply(ctx, response).content.parts[0].text
+    assert "ZZ999" not in safe and "https" not in safe
+
+
+@pytest.mark.parametrize("source", [{"author": "user"}, {"author": "human_agent"},
+                                    {"author": "system"}, {"partial": True}])
+def test_s1_non_tool_events_cannot_confirm_queue(source):
+    from src.services.adk.runners.standard_runner import _event_has_queue_result, _event_has_successful_terminal_handoff
+    event = dict(source, content={"parts": [{"function_response": {"name": "transfer_to_human", "response": {
+        "status": "success", "terminal_handoff": True, "queue_only": True,
+    }}}]})
+    assert not _event_has_queue_result(event)
+    assert not _event_has_successful_terminal_handoff(event)

@@ -144,3 +144,45 @@ def test_queue_signal_never_combined_with_success():
 def test_expired_quote(message, blocked):
     from src.services.adk.sofia_facts import expired_quote
     assert expired_quote(message) is blocked
+
+
+@pytest.mark.parametrize("answer,allowed", [
+    ("Sim, é essa mesmo", True), ("Isso mesmo!", True), ("Sim, pode mandar o link", True),
+    ("Sim, pode me enviar o link, por favor.", True), ("É essa mesma", True),
+    ("Sim?", False), ("Não é essa", False), ("Sim, mas é de outra pessoa", False),
+    ("Sim, quero cancelar", False), ("Pode mandar o link?", False),
+])
+def test_s1_voucher_confirmation(lookup, answer, allowed):
+    events = [NS(author="support", invocation_id="lookup", timestamp=time(), content=types.Content(parts=[part]))
+              for part in (types.Part.from_function_response(name="consultar_reserva_crcn", response=lookup),
+                           types.Part(text=voucher_answer(lookup)))]
+    ctx = NS(session=NS(events=events), invocation_id="next",
+             user_content=types.Content(parts=[types.Part(text=answer)]))
+    assert ((current_facts(ctx) or "").count("/v/QA123") == 1) is allowed
+    events[-1].author = "human_agent"
+    assert current_facts(ctx) is None
+
+
+def test_catalog_alias_must_be_corroborated_and_unique(quote):
+    item = quote["opcoes"][0]
+    item.update(condominio="FLAT AZUL (EXPRESS)", nome="Flat Azul - Apto 403")
+    assert LINK in unit_answer(REQUEST, quote)
+    assert LINK not in unit_answer(REQUEST.replace("Azul", "Azul (Sul)"), quote)
+    quote["opcoes"].append(dict(item, condominio="FLAT AZUL (SUL)"))
+    assert LINK not in unit_answer(REQUEST, quote)
+    quote["opcoes"].pop()
+    item["nome"] = "Apto 403"
+    assert LINK not in unit_answer(REQUEST, quote)
+
+
+def test_missing_price_allows_only_requested_verified_listing(quote):
+    item = quote["opcoes"][0]
+    item["valor_total"] = None
+    message = REQUEST + " Pode mandar o link?"
+    reply = unit_answer(message, quote)
+    assert LINK in reply and "precisam ser confirmados" in reply
+    assert "R$" not in reply and "está disponível" not in reply
+    assert LINK not in unit_answer(REQUEST, quote)
+    assert LINK not in unit_answer(REQUEST + " Não quero o link.", quote)
+    item["link_reserva"] = LINK + "0"
+    assert "https" not in unit_answer(message, quote)

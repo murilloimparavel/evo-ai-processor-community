@@ -48,6 +48,7 @@ from src.evo_extension_points import (
     usage_reporter,
 )
 import asyncio
+import re
 import json
 import uuid
 import hashlib
@@ -150,6 +151,8 @@ async def _recover_agent_reply(model: Any, customer_text: str, history: list, te
 
 def _event_has_successful_terminal_handoff(event_dict: Dict[str, Any]) -> bool:
     """Recognize a successful CRM handoff tool result in a serialized ADK event."""
+    if event_dict.get("partial") or event_dict.get("author") in ("user", "system", "human_agent"):
+        return False
     content = event_dict.get("content")
     parts = content.get("parts", []) if isinstance(content, dict) else []
     for part in parts:
@@ -164,6 +167,8 @@ def _event_has_successful_terminal_handoff(event_dict: Dict[str, Any]) -> bool:
 
 def _event_has_queue_result(event_dict: Dict[str, Any], *, failed: bool = False, recoverable: bool = False) -> bool:
     """Recognize only an explicitly confirmed queue-only transfer result."""
+    if event_dict.get("partial") or event_dict.get("author") in ("user", "system", "human_agent"):
+        return False
     content = event_dict.get("content")
     parts = content.get("parts", []) if isinstance(content, dict) else []
     for part in parts:
@@ -204,8 +209,8 @@ def _queue_reply(text: str, confirmed: bool, failed: bool, *, now: Optional[date
         )
     if kind is ReplyKind.QUEUE_UNVERIFIED:
         logger.error("sofia.queue_unverified")
-        return ("Seu pedido de atendimento humano ainda está sem confirmação. "
-                "Nossa equipe atende por aqui todos os dias, das 9h às 20h, no horário de Brasília.")
+        from src.services.adk.sofia_public import QUEUE_REQUEST_NOTICE
+        return QUEUE_REQUEST_NOTICE
     return text
 
 
@@ -736,6 +741,10 @@ class StandardRunner:
                             )
                         except Exception:
                             logger.exception("Single reply-recovery attempt failed")
+                        # A tool-free recovery cannot establish reservation identity
+                        # or verify inventory. Do not let it invent a booking link.
+                        if is_sofia and re.search(r"(?i)https?://|centraldereservascaldas\.com", final_response_text or ""):
+                            final_response_text = "Pode confirmar qual hospedagem deseja consultar?"
                 if not _sendable_text(final_response_text):
                     logger.warning("Agent ended without sendable text; using bounded recovery reply")
                     final_response_text = (

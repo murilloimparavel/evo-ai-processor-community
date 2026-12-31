@@ -376,7 +376,7 @@ def test_queue_copy_requires_a_verified_result():
     event = {"content": {"parts": [{"function_response": {"name": "transfer_to_human", "response": payload}}]}}
     assert _event_has_queue_result(event, failed=True)
     assert not _event_has_queue_result(event)
-    assert "sem confirmação" in _queue_reply("Já assumiram", False, True)
+    assert "das 9h às 20h" in _queue_reply("Já assumiram", False, True)
     assert "das 9h às 20h" in _queue_reply("Retornaremos", True, False)
     assert _queue_reply("normal", False, False) == "normal"
 

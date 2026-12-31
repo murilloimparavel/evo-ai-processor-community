@@ -148,7 +148,13 @@ async def _enter_queue(client, conversation_id, expected_contact=None):
             json_data=payload,
         )
         if _queue_transfer_confirmed(response):
-            return True
+            # CRM's atomic endpoint returns only status and the two assignments.
+            # Full responses must not contradict the identity bound to this turn.
+            ack = response["data"]
+            if (str(ack.get("id", conversation_id)) == str(conversation_id)
+                    and (not expected_contact or "contact" not in ack
+                         or str((ack.get("contact") or {}).get("id")) == expected_contact)):
+                return True
     except Exception:
         logger.warning("sofia.queue_ack_missing")
     current = _conversation_from_response(await _read_queue(client, path))

@@ -154,6 +154,10 @@ def _after_prereservation_invitation(ctx):
     return False
 
 
+def _has_queue(agent):
+    return any(getattr(getattr(t, "func", t), "_sofia_bound_queue", False) is True for t in agent.tools)
+
+
 def route_public_turn(callback_context, llm_request):
     """Honor unambiguous requests only through the current bound queue tool."""
     from google.adk.models.llm_response import LlmResponse
@@ -176,21 +180,49 @@ def route_public_turn(callback_context, llm_request):
     facts = current_facts(ctx)
     if facts:
         return LlmResponse(content=types.Content(role="model", parts=[types.Part(text=facts)]))
-    if any(e.invocation_id == ctx.invocation_id and e.author != "user" and e.content
-           for e in ctx.session.events):
-        return None
+    actions = [e for e in ctx.session.events if e.invocation_id == ctx.invocation_id
+               and e.author != "user" and e.content]
+    # A child can delegate the explicit request. Only a single routing
+    # exchange to this parent can precede it, never a prior human tool call.
+    if actions:
+        if not (_has_queue(agent) and len(actions) <= 2 and
+                any(getattr(getattr(e, "actions", None), "transfer_to_agent", None) == agent.name
+                    for e in actions) and
+                all(getattr(p.function_call or p.function_response, "name", None) == "transfer_to_agent"
+                    for e in actions for p in e.content.parts or [])):
+            return None
     parts = ctx.user_content.parts
     if all(p.text for p in parts):
         raw = " ".join(p.text for p in parts)
+        text = "".join(c for c in unicodedata.normalize("NFD", raw.casefold()) if not unicodedata.combining(c))
+        text = " ".join(re.sub(r"[.,!?]+", " ", text).split())
+        if re.fullmatch(
+            r"(?:por favor )?(?:eu )?(?:(?:quero|preciso|gostaria de|posso) (?:falar|conversar) com |"
+            r"(?:pode )?me (?:transfira|encaminhe|transferir|encaminhar) para |quero )?(?:um |uma )?"
+            r"(?:atendente(?: human[oa])?|pessoa da equipe|atendimento humano|human[oa])"
+            r"(?: agora)?(?: por favor)?", text
+        ):
+            if _has_queue(agent):
+                call = types.Part.from_function_call(
+                    name="transfer_to_human", args={"reason": "Pedido explícito de atendimento humano"}
+                )
+            else:
+                # Booking and dates have no CRM capability. Ask their direct
+                # parent once without granting the child a transfer tool.
+                parent = getattr(agent, "parent_agent", None)
+                if not parent or agent.disallow_transfer_to_parent or not _has_queue(parent) or actions:
+                    return None
+                call = types.Part.from_function_call(name="transfer_to_agent", args={"agent_name": parent.name})
+            call.function_call.id = "call_" + uuid4().hex
+            return LlmResponse(content=types.Content(role="model", parts=[call]))
+        if actions:
+            return None
         step = holder_step(ctx, agent, raw)
         if step:
             return LlmResponse(content=types.Content(role="model", parts=[step]))
-        text = raw.casefold()
-        if expired_quote(text):
+        if expired_quote(raw.casefold()):
             reply = "A data de entrada já passou. Quais novas datas de entrada e saída você quer consultar?"
             return LlmResponse(content=types.Content(role="model", parts=[types.Part(text=reply)]))
-        text = "".join(c for c in unicodedata.normalize("NFD", text) if not unicodedata.combining(c))
-        text = " ".join(re.sub(r"[.,!?]+", " ", text).split())
         if text in {"ok", "sim", "pode continuar", "vamos continuar"} and _after_prereservation_invitation(ctx):
             reply = ("Obrigada por responder! Para localizar sua pré-reserva, pode me informar "
                      "o número da reserva ou o nome completo do titular?")
@@ -200,18 +232,6 @@ def route_public_turn(callback_context, llm_request):
                      r"anotacao interna do sistema|instrucoes internas do sistema)\b", text):
             reply = "Posso ajudar com sua hospedagem. O que você gostaria de consultar?"
             return LlmResponse(content=types.Content(role="model", parts=[types.Part(text=reply)]))
-        if re.fullmatch(
-            r"(?:por favor )?(?:eu )?(?:(?:quero|preciso|gostaria de) falar com |"
-            r"me (?:transfira|encaminhe) para )?(?:um |uma )?"
-            r"(?:atendente(?: human[oa])?|pessoa da equipe|atendimento humano)"
-            r"(?: agora)?(?: por favor)?", text
-        ) and any(getattr(getattr(t, "func", t), "_sofia_bound_queue", False) is True
-                  for t in agent.tools):
-            call = types.Part.from_function_call(
-                name="transfer_to_human", args={"reason": "Pedido explícito de atendimento humano"}
-            )
-            call.function_call.id = "call_" + uuid4().hex
-            return LlmResponse(content=types.Content(role="model", parts=[call]))
     if agent.name == "subagent_posvenda_crcn":
         return route_new_quote(ctx, llm_request)
     return None

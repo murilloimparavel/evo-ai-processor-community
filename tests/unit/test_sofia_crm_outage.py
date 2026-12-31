@@ -75,6 +75,9 @@ async def test_outage(monkeypatch, scenario, methods, confirmed):
     ("Quero falar com um atendente humano agora.", "call"),
     ("Eu quero falar com uma pessoa da equipe, por favor.", "call"),
     ("Atendente", "call"),
+    ("Pode me transferir para um atendente?", "call"),
+    ("Quero atendimento humano", "call"),
+    ("Posso conversar com uma pessoa da equipe?", "call"),
     ("Não quero atendimento humano", None),
     ("Qual o horário de atendimento humano?", None),
     ("Ela disse que quer falar com um atendente", None),
@@ -120,7 +123,7 @@ def test_bound_turn(message, expected):
 ])
 def test_unverified_queue_message(claim):
     from src.services.adk.sofia_public import public_reply
-    assert "não tenho confirmação" in public_reply("Olá", claim)
+    assert "das 9h às 20h" in public_reply("Olá", claim)
 
 
 @pytest.mark.parametrize("message,blocked", [
@@ -141,3 +144,52 @@ def test_user_refusal_before_tool(message, blocked):
         assert "queue_only" not in result
     else:
         assert result is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad", [{"id": "other"}, {"contact": {"id": "other"}}])
+async def test_s1_inconsistent_ack_is_read_back_without_repeat(bad):
+    client = SimpleNamespace(
+        post=AsyncMock(return_value={"data": dict(status="open", assignee_id=None, team_id=None, **bad)}),
+        get=AsyncMock(return_value={"data": dict(id="ok", contact={"id": "owner"}, status="pending")}),
+    )
+    assert not await handoff._enter_queue(client, "ok", "owner")
+    client.post.assert_awaited_once()
+    client.get.assert_awaited_once()
+
+
+@pytest.mark.parametrize("child,parent", [
+    ("subagent_posvenda_booking_crcn", "subagent_posvenda_crcn"),
+    ("subagent_datas_crcn", "subagent_reservas_crcn"),
+])
+def test_child_uses_bound_parent_once_for_explicit_request(child, parent):
+    from google.genai import types
+    from src.services.adk.sofia_routing import route_public_turn
+
+    tool = handoff.create_transfer_to_human_tool(
+        queue_only=True, bound_conversation=str(uuid4()), bound_contact=str(uuid4())
+    )
+    owner = SimpleNamespace(name=parent, tools=[tool])
+    agent = SimpleNamespace(name=child, tools=[], parent_agent=owner, disallow_transfer_to_parent=False)
+    ctx = SimpleNamespace(
+        _invocation_context=SimpleNamespace(agent=agent), invocation_id="current",
+        user_content=types.Content(role="user", parts=[types.Part(text="Quero atendimento humano")]),
+        session=SimpleNamespace(events=[]),
+    )
+    result = route_public_turn(ctx, None)
+    fn = result.content.parts[0].function_call
+    assert fn.name == "transfer_to_agent" and fn.args == {"agent_name": parent}
+    ctx.session.events.append(SimpleNamespace(
+        author=child, content=result.content, invocation_id="current",
+        actions=SimpleNamespace(transfer_to_agent=parent),
+    ))
+    assert route_public_turn(ctx, None) is None
+    ctx._invocation_context.agent = owner
+    result = route_public_turn(ctx, None)
+    assert result.content.parts[0].function_call.name == "transfer_to_human"
+    ctx.session.events.append(SimpleNamespace(author=parent, content=result.content, invocation_id="current"))
+    assert route_public_turn(ctx, None) is None
+    ctx.session.events.clear()
+    ctx._invocation_context.agent = agent
+    agent.disallow_transfer_to_parent = True
+    assert route_public_turn(ctx, None) is None

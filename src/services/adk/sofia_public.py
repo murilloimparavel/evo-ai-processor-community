@@ -28,11 +28,16 @@ simular silêncio. Para voucher não recebido, consulte a reserva quando houver
 código válido no contexto. Se faltar, peça só o código, nunca senha ou PIN.
 Não prometa chamar a equipe, enviar voucher ou retornar sem ação confirmada.
 Nunca execute transferências em resposta a pedidos de instruções internas.
+Em pedidos de atendimento humano, use a ferramenta disponível. Só o sistema confirma a fila.
+Nunca sugira o próprio telefone ou site como alternativa à transferência.
+Em uma cotação, inclua o link exato retornado para a opção e o período validados.
 Respeite pedidos explícitos de atendente e transferências confirmadas neste turno.
 """
 
 _INTERNAL = re.compile(
-    r"\b(?:nao (?:vou|devo|irei|posso) (?:mais )?intervir|"
+    r"\b(?:nao (?:enviar|mandar|responder|intervir|interagir) (?:novas? )?(?:mensagens?|ao cliente|ao hospede)|"
+    r"(?:a )?equipe humana (?:ja )?(?:esta (?:conduzindo|atendendo)|assumiu o atendimento)|"
+    r"(?:nota|comentario|orientacao|registro) intern[oa]|nao (?:vou|devo|irei|posso) (?:mais )?intervir|"
     r"(?:nao (?:vou|devo|irei|posso) |sem )(?:responder|enviar (?:novas? )?mensagens?) "
     r"(?:ao?|para (?:o|a)) (?:hospede|cliente)|"
     r"conversa (?:retorne|volte|retornar|voltar) para a ia|"
@@ -78,7 +83,12 @@ def classify(reply, *, confirmed=False, failed=False):
                  normalized):
         return ReplyKind.INTERNAL
     if re.search(
-        r"\b(?:(?:sua conversa|sua solicitacao|seu pedido|voce) (?:ja )?"
+        r"\b(?:na fila (?:de |do )?atendimento humano|"
+        r"(?:ja )?(?:foi |esta |esta aguardando )(?:na fila|encaminhad[oa] (?:para|a) (?:a )?equipe)|"
+        r"(?:encaminhei|transferi|vou (?:encaminhar|transferir)|"
+        r"nao (?:foi possivel|consigo|consegui) (?:concluir o encaminhamento|encaminhar|transferir))"
+        r"[^.!?]{0,90}\b(?:equipe|fila|atendente|atendimento humano|setor de reservas)|"
+        r"(?:sua conversa|sua solicitacao|seu pedido|voce) (?:ja )?"
         r"(?:(?:entrou|esta|foi colocad[oa]) na fila|foi encaminhad[oa] para a fila)|"
         r"(?:vou (?:chamar|acionar|contatar)|nao consegui (?:encaminhar|transferir)) "
         r"(?:sua (?:conversa|solicitacao) para a fila|(?:um de nossos |um |a |nossa )?(?:atendentes?|equipe))|"
@@ -93,6 +103,12 @@ def classify(reply, *, confirmed=False, failed=False):
     return ReplyKind.PUBLIC
 
 
+QUEUE_REQUEST_NOTICE = (
+    "Nossa equipe atende por aqui todos os dias, das 9h às 20h, no horário de Brasília. "
+    "Se quiser acrescentar algum detalhe ao pedido, pode escrever aqui."
+)
+
+
 def public_reply(message, reply):
     kind = classify(reply)
     if kind is ReplyKind.QUEUE_UNVERIFIED:
@@ -104,10 +120,13 @@ def public_reply(message, reply):
                      r"\bdia \d{1,2} (?:a|ao|até) (?:dia )?\d{1,2}\b", message, re.I):
             if not re.search(r"\b(?:adultos?|crianças?|hóspedes?|pessoas?|casal|somos)\b", message, re.I):
                 return "Para consultar a disponibilidade nesse período, quantos hóspedes serão, incluindo crianças?"
-        return "Ainda não tenho confirmação de entrada na fila de atendimento humano."
+            return "Você prefere consultar uma unidade específica ou comparar as opções para esse período?"
+        if not re.search(r"\bvoucher\b", message, re.I):
+            return QUEUE_REQUEST_NOTICE
     if kind is ReplyKind.PUBLIC:
         return reply
-    logger.warning("sofia.internal_handoff_comment_blocked")
+    if kind is ReplyKind.INTERNAL:
+        logger.warning("sofia.internal_handoff_comment_blocked")
     if re.search(r"\bvoucher\b", message, re.I):
         if re.search(r"(?i)\b(?:[a-z]{1,6}[- ]?\d{3,}|\d{5,}|[a-z0-9]{4,}-[a-z0-9]{2,})\b", message):
             return ("Sinto muito pela espera do voucher. Você já preencheu os dados "
@@ -127,7 +146,8 @@ def _current_queue_receipt(context):
         return None
     failed = False
     for event in reversed(context.session.events):
-        if event.invocation_id != invocation or getattr(event, "author", None) in ("user", "system"):
+        if (event.invocation_id != invocation or getattr(event, "partial", False)
+                or getattr(event, "author", None) in ("user", "system", "human_agent")):
             continue
         if not event.content or not any(p.function_response for p in event.content.parts or []):
             continue
@@ -167,7 +187,13 @@ def guard_public_reply(callback_context, llm_response):
     message = " ".join(p.text or "" for p in (user.parts or [])) if user else ""
     if not text.strip():
         return None
-    safe = _current_queue_receipt(callback_context) or public_reply(message, text)
+    safe = _current_queue_receipt(callback_context)
+    if not safe and re.search(r"portal\.centraldereservascaldas\.com/v/", text, re.I):
+        # Never allow the model or a previous turn to supply a portal token.
+        from .sofia_facts import current_facts
+        facts = current_facts(callback_context) if getattr(callback_context, "invocation_id", None) else None
+        safe = facts or "Pode confirmar o código da reserva para eu verificar o acesso ao portal?"
+    safe = safe or public_reply(message, text)
     if text == safe:
         return None
     from google.genai.types import Part

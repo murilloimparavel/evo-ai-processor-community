@@ -99,6 +99,22 @@ def _period_matches(text, start, end):
     return True
 
 
+def _building_matches(message, building, name, number):
+    # Accept a shortened catalog name only when the listing independently
+    # uses that exact prefix and identifies this unit. Never guess by number.
+    text = " ".join(message.casefold().split())
+    canonical = " ".join(building.casefold().split())
+    if re.search(r"(?<!\w)" + re.escape(canonical) + r"(?!\w)", text):
+        return True
+    base = re.fullmatch(r"(.+?) \([^)]+\)", canonical)
+    if not base or len(base[1].split()) < 2:
+        return False
+    prefix = re.escape(base[1])
+    return bool(re.fullmatch(prefix + r" +[-–] +(?:apto\.?|apartamento|unidade) +" + number,
+                             " ".join(name.casefold().split()))
+                and re.search(r"(?<!\w)" + prefix + r"(?=$|[.,!?]|\s+(?:de|do|para|no|entre|em|dia|a partir|com|\d)\b)", text))
+
+
 def unit_answer(message, data):
     unit = re.search(r"\b(?:apartamento|apto|unidade|flat)\s*(\d{2,5})\b", message, re.I)
     if not unit or re.search(r"\b(?:comparar|alternativas|outras|outros|ou)\b", message, re.I):
@@ -120,17 +136,24 @@ def unit_answer(message, data):
         name, building = item.get("nome"), item.get("condominio")
         if not isinstance(name, str) or not isinstance(building, str) or not building.strip():
             continue
-        if building.casefold() not in message.casefold() or not re.search(r"\b" + unit[1] + r"\b", name):
+        if not _building_matches(message, building, name, unit[1]) or not re.search(r"\b" + unit[1] + r"\b", name):
             continue
         matches.append(item)
     if len(matches) != 1:
         return "Não consegui identificar essa unidade com segurança nas opções retornadas. Pode confirmar o condomínio e o número?"
     item = matches[0]
+    building = item["condominio"]
     code = item.get("id")
     url = f"https://centraldereservascaldas.com/apartamento/{code}?from={start}&to={end}&persons={people}"
     price = item.get("valor_total")
     if (not re.fullmatch(r"[A-Za-z0-9_-]+", str(code or "")) or item.get("link_reserva") != url
-            or item.get("moeda") != "BRL" or type(price) not in (int, float) or not 0 < price < float("inf")):
+            or item.get("moeda") != "BRL"):
+        return "Não consegui validar o link dessa unidade. Posso consultar novamente?"
+    if (price is None and re.search(r"\b(?:link|site)\b", message, re.I)
+            and not re.search(r"\b(?:sem|n[aã]o)\b[^.!?]{0,45}\b(?:link|site)\b", message, re.I)):
+        return (f"Você pode conferir o apartamento {unit[1]} do {building} no site. "
+                f"O valor e a disponibilidade para esse período ainda precisam ser confirmados.\n{url}")
+    if type(price) not in (int, float) or not 0 < price < float("inf"):
         return "Não consegui validar o valor e o link dessa unidade. Posso consultar novamente?"
     amount = f"{price:,.2f}".translate(str.maketrans(",.", ".,"))
     dates = " a ".join(date.fromisoformat(d).strftime("%d/%m/%Y") for d in (start, end))
@@ -164,8 +187,17 @@ def voucher_answer(data, confirmed=False):
 
 def current_facts(ctx):
     import time
-    message = " ".join(p.text for p in ctx.user_content.parts or [] if p.text).strip()
-    confirm = re.fullmatch(r"(?:sim|exato|confirmo|isso|é essa|sim,? é essa)[.! ]*", message, re.I)
+    if not ctx.user_content or not ctx.user_content.parts:
+        return None
+    message = " ".join(p.text for p in ctx.user_content.parts if p.text).strip()
+    # A complete affirmative reply only. Never treat a question, correction
+    # or a request for a different booking as authorization to share the URL.
+    confirm = all(p.text for p in ctx.user_content.parts or []) and re.fullmatch(
+        r"(?:sim|exato|confirmo|isso(?: mesmo)?|(?:sim[,!]? )?[ée] essa(?: mesm[oa])?|"
+        r"(?:sim[,!]? )?essa mesma)(?:[,!.]? (?:pode )?(?:me )?(?:mandar|enviar) "
+        r"(?:o )?link(?:,? por favor)?)?[.!]*",
+        " ".join(message.split()), re.I,
+    )
     previous = None
     for event in reversed(ctx.session.events):
         if event.author == "user" and event.invocation_id != ctx.invocation_id:
@@ -176,7 +208,8 @@ def current_facts(ctx):
             continue
         parts = event.content.parts or []
         if event.invocation_id != ctx.invocation_id:
-            if not confirm or not 0 <= time.time() - event.timestamp <= 600:
+            if (not confirm or event.author == "human_agent" or getattr(event, "partial", False)
+                    or not 0 <= time.time() - event.timestamp <= 600):
                 break
             if not previous:
                 previous = (event.invocation_id, "".join(p.text or "" for p in parts if not p.thought))
