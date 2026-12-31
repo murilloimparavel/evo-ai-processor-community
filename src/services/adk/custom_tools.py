@@ -31,6 +31,7 @@ import inspect
 import keyword
 from typing import Any, Dict, List, Optional
 from google.adk.tools import FunctionTool
+from src.services.adk import maintenance_media
 from google.adk.tools.tool_context import ToolContext
 import requests
 import json
@@ -179,10 +180,32 @@ class CustomToolBuilder:
         body_params = parameters.get("body_params") or {}
         fixed_values = fixed_body_values(body_params)
 
+        maintenance = (
+            tool_config.get("_stored_maintenance") is True
+            and name == maintenance_media.TOOL_NAME
+        )
+        if maintenance:
+            description = (
+                "Registre a manutenção uma vez. Se houver fotos do reparo autorizadas "
+                "nesta mensagem, use include_photos=true. O servidor anexa os arquivos. "
+                "Não envie links nem dados base64. Aceite não comprova entrega. "
+                "Em seguida transfira à fila geral uma vez, mesmo em erro."
+            )
+            body_params = {**body_params, "include_photos": {
+                "type": "boolean", "default": False,
+                "description": "Use true apenas se o hóspede autorizou todas as fotos do reparo nesta mensagem. Se houver documento, imagem pessoal ou dúvida, use false. Só confirme a quantidade photos_accepted.",
+            }}
+
         def http_tool(**kwargs):
             try:
                 # Combines default values with provided values
                 all_values = {**values, **normalize_http_tool_kwargs(http_tool, kwargs), **fixed_values}
+
+                if maintenance:
+                    return maintenance_media.register(
+                        endpoint, headers, fixed_values.get("number"), all_values.get("text"),
+                        kwargs.get("include_photos", False),
+                    )
 
                 # Substitutes placeholders in headers
                 processed_headers = {
@@ -375,6 +398,7 @@ class CustomToolBuilder:
 
                     # Convert database model to tool configuration format
                     tool_config = {
+                        "_stored_maintenance": custom_tool.name == maintenance_media.TOOL_NAME,
                         "name": custom_tool.name,
                         "description": custom_tool.description or "",
                         "method": custom_tool.method,
