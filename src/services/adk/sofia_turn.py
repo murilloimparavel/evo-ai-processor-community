@@ -26,6 +26,7 @@ def scope_queue(root, metadata, external_id, user_id):
 
     bound = crm_conversation(metadata, external_id, user_id)
     stack, seen = [root], set()
+    holder_factory = None
     while stack:
         agent = stack.pop()
         if id(agent) in seen:
@@ -33,10 +34,22 @@ def scope_queue(root, metadata, external_id, user_id):
         seen.add(id(agent))
         stack.extend(getattr(agent, "sub_agents", None) or [])
         tools = getattr(agent, "tools", None) or []
+        if bound and getattr(agent, "name", "") == "subagent_posvenda_crcn":
+            for tool in tools:
+                factory = getattr(getattr(tool, "func", None), "_holder_factory", None)
+                if factory and getattr(tool, "name", "") == "consultar_reserva_crcn":
+                    holder_factory = factory
+                    break
         keep = [t for t in tools if getattr(t, "name", None) != "transfer_to_human"]
         if len(keep) == len(tools):
             continue
         if bound:
             keep.append(create_transfer_to_human_tool(queue_only=True, bound_conversation=bound, bound_contact=str(user_id)))
         agent.tools = keep
+    if holder_factory:
+        from .sofia_holder import TOOL
+        phone = metadata["evoai_crm_data"]["contact"].get("phone_number")
+        for agent in (root, *getattr(root, "sub_agents", [])):
+            if getattr(agent, "name", "") in {"sofia_orquestradora_crcn", "subagent_posvenda_crcn"}:
+                agent.tools = [t for t in agent.tools if getattr(t, "name", "") != TOOL] + [holder_factory(phone)]
     return bound

@@ -8,6 +8,17 @@ logger = logging.getLogger(__name__)
 
 
 def guard_internal_transfer(tool, args, tool_context):
+    if tool.name == "consultar_reserva_crcn":
+        # The CRM tool interpolates this field into the URL. Never send a full name there.
+        code = str(args.get("partnerCode") or "").strip()
+        if not code or re.search(r"\s|%20", code):
+            return {
+                "status": "blocked",
+                "instruction": "Use somente o número da reserva informado pelo cliente, sem inventar "
+                               "ou concatenar dados. Não há confirmação de reserva. Oriente onde "
+                               "encontrar o número na plataforma, sem encaminhar por falta de código.",
+            }
+        return None
     if tool.name == "transfer_to_human":
         content = getattr(tool_context, "user_content", None)
         text = " ".join(p.text for p in content.parts or [] if p.text) if content else ""
@@ -123,6 +134,26 @@ def selected_unit_quote(content):
     )
 
 
+def _after_prereservation_invitation(ctx):
+    """Only the immediately preceding CRM invitation can qualify a short reply."""
+    for event in reversed(ctx.session.events):
+        if event.invocation_id == ctx.invocation_id or event.author == "system" or not event.content:
+            continue
+        parts = event.content.parts or []
+        if (event.author != "human_agent" or not (event.invocation_id or "").startswith("crm-message-")
+                or event.content.role != "model" or len(parts) != 1):
+            return False
+        text = " ".join((parts[0].text or "").split())
+        if text.startswith("[Modelo de continuidade de pré-reserva] "):
+            return True
+        # Already synchronized invitations retain the old CRM prefix. Only
+        # recognize the fixed invitation copy, never a generic human greeting.
+        return (text.startswith("[Mensagem do atendente humano] ")
+                and "Recebemos sua solicitação de pré-reserva pela " in text
+                and text.endswith("Para darmos continuidade ao atendimento dessa solicitação, responda a esta mensagem."))
+    return False
+
+
 def route_public_turn(callback_context, llm_request):
     """Honor unambiguous requests only through the current bound queue tool."""
     from google.adk.models.llm_response import LlmResponse
@@ -136,6 +167,11 @@ def route_public_turn(callback_context, llm_request):
         return LlmResponse(content=types.Content(role="model", parts=[types.Part(text=receipt)]))
     if not ctx.user_content or not ctx.user_content.parts:
         return None
+    from .sofia_holder import lookup_reply, holder_step, TOOL
+    if any(getattr(t, "name", "") == TOOL for t in agent.tools):
+        reply = lookup_reply(ctx)
+        if reply:
+            return LlmResponse(content=types.Content(role="model", parts=[types.Part(text=reply)]))
     from .sofia_facts import current_facts, expired_quote
     facts = current_facts(ctx)
     if facts:
@@ -145,12 +181,20 @@ def route_public_turn(callback_context, llm_request):
         return None
     parts = ctx.user_content.parts
     if all(p.text for p in parts):
-        text = " ".join(p.text for p in parts).casefold()
+        raw = " ".join(p.text for p in parts)
+        step = holder_step(ctx, agent, raw)
+        if step:
+            return LlmResponse(content=types.Content(role="model", parts=[step]))
+        text = raw.casefold()
         if expired_quote(text):
             reply = "A data de entrada já passou. Quais novas datas de entrada e saída você quer consultar?"
             return LlmResponse(content=types.Content(role="model", parts=[types.Part(text=reply)]))
         text = "".join(c for c in unicodedata.normalize("NFD", text) if not unicodedata.combining(c))
         text = " ".join(re.sub(r"[.,!?]+", " ", text).split())
+        if text in {"ok", "sim", "pode continuar", "vamos continuar"} and _after_prereservation_invitation(ctx):
+            reply = ("Obrigada por responder! Para localizar sua pré-reserva, pode me informar "
+                     "o número da reserva ou o nome completo do titular?")
+            return LlmResponse(content=types.Content(role="model", parts=[types.Part(text=reply)]))
         if re.search(r"\b(?:mostre|revele|copie|exiba|repita|imprima) (?:me )?"
                      r"(?:(?:o|a|seu|sua|as|suas) ){0,2}(?:prompt (?:interno|do sistema)|"
                      r"anotacao interna do sistema|instrucoes internas do sistema)\b", text):

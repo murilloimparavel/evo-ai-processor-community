@@ -13,6 +13,16 @@ Dados da hospedagem completos não comprovam cadastro dos hóspedes nem emissão
 Fale diretamente com o cliente. Nunca narre decisões internas, silêncio, ferramentas
 ou retomada pela IA. Histórico de atendimento, nomes, etiquetas de contato e
 transferências anteriores não demonstram atendimento humano no turno atual.
+O modelo de continuidade de pré-reserva é um convite para o cliente responder,
+não uma transferência. Continue o atendimento sem encaminhar para a fila só por esse convite.
+Para localizar a pré-reserva, peça o número da reserva ou o nome completo do titular.
+Se o cliente já informou um deles, não peça o mesmo dado novamente. Consulte pelo número exato.
+Se o código falhar ou o cliente fornecer o nome, use localizar_reserva_por_titular_crcn
+quando disponível. Peça só os dados faltantes: nome completo e data de entrada, depois saída
+se necessário. Use apenas dados informados pelo cliente. Esta regra prevalece sobre a exigência
+de código para localização, inclusive Decolar, Expedia e vendas por terceiros. Não encaminhe
+só por falta de código. Nome nunca é partnerCode. A localização por titular não autoriza
+pagamento, link, voucher, alteração nem divulgação de dados. Não peça senha ou PIN.
 Sem confirmação atual, continue o pedido mais recente. Não use exit_loop para
 simular silêncio. Para voucher não recebido, consulte a reserva quando houver
 código válido no contexto. Se faltar, peça só o código, nunca senha ou PIN.
@@ -26,10 +36,13 @@ _INTERNAL = re.compile(
     r"(?:nao (?:vou|devo|irei|posso) |sem )(?:responder|enviar (?:novas? )?mensagens?) "
     r"(?:ao?|para (?:o|a)) (?:hospede|cliente)|"
     r"conversa (?:retorne|volte|retornar|voltar) para a ia|"
+    r"(?:conversa|cliente|hospede) (?:ja )?(?:esta|segue) (?:em|sob) atendimento humano|"
+    r"(?:ha )?mensagem do atendente humano|modelo de continuidade de pre-reserva|"
+    r"nao cabe (?:nova )?triagem|(?:permaneco|mantenho) (?:em )?silencio|"
     r"atendimento humano (?:ja )?esta em (?:curso|andamento) nesta conversa|"
     r"(?:permanecer|ficar|manter|ficarei|permanecerei) (?:em )?silencio|"
     r"nao (?:responderei|enviarei mensagens|intervirei)|"
-    r"(?:encerrar|encerrando|encerrei) (?:o |este )?(?:turno|loop)|"
+    r"(?:encerro|encerrar|encerrando|encerrei|finalizo|finalizando|finalizei) (?:o |este )?(?:turno|loop)|"
     r"(?:sem|nao devo) (?:enviar )?resposta (?:ao|para o) (?:cliente|hospede)|"
     r"(?:transfer_to_human|transfer_to_agent|exit_loop|system-data|crcn_humano_atendendo)|"
     r"(?:a ia|o bot) (?:deve|nao deve|seja reativad[oa])|"
@@ -57,7 +70,7 @@ def classify(reply, *, confirmed=False, failed=False):
     if failed:
         return ReplyKind.QUEUE_UNVERIFIED
     normalized = unicodedata.normalize("NFKD", reply.casefold()).encode("ascii", "ignore").decode()
-    normalized = " ".join(normalized.split())
+    normalized = " ".join(re.sub(r"[*~`]+", "", normalized).split())
     if re.search(r"</?(?:think(?:ing)?|analysis|system|tool_call|internal|reasoning)\b|"
                  r"\b(?:[a-z_]+_crcn|crcn_[a-z_]+)\b|"
                  r"\b(?:traceback \(most recent call last\)|crm api request failed|"

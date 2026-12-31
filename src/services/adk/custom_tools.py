@@ -324,6 +324,10 @@ class CustomToolBuilder:
             http_tool, path_params, query_params, body_params, values
         )
 
+        if name == "consultar_reserva_crcn":
+            from .sofia_holder import BASE, bind_lookup
+            if endpoint == BASE + "{partnerCode}":
+                http_tool._holder_factory = bind_lookup(headers)
         return FunctionTool(func=http_tool)
 
     def _create_exit_loop_tool(self) -> FunctionTool:
