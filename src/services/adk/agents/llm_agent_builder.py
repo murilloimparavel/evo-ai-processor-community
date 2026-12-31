@@ -404,6 +404,9 @@ def _assemble_llm_agent(kwargs, children):
         kwargs["after_model_callback"] = (
             [guard_public_reply, guard_model_quote] if kwargs["name"] == SOFIA else guard_public_reply
         )
+        if kwargs["name"] in {"subagent_posvenda_crcn", "subagent_posvenda_booking_crcn"}:
+            from src.services.adk.sofia_public import AMENITY_RULE
+            kwargs["instruction"] += "\n" + AMENITY_RULE
         if kwargs["name"] == "subagent_posvenda_crcn":
             kwargs["tools"] = [
                 tool for tool in kwargs.get("tools", []) if getattr(tool, "name", None) != "exit_loop"

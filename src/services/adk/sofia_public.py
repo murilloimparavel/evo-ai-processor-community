@@ -6,6 +6,41 @@ import unicodedata
 
 logger = logging.getLogger(__name__)
 
+AMENITY_RULE = """
+Estacionamento e comodidades dependem do empreendimento. Use a hospedagem já identificada.
+Se faltar o condomínio, pergunte apenas o nome. Se já souber, consulte as regras publicadas
+da unidade ou do condomínio em fonte autorizada disponível (search_crm_knowledge, se habilitada).
+Pesquise por empreendimento e assunto, sem nomes de hóspedes, telefones ou códigos de reserva.
+Não deduza ausência, gratuidade, preço ou vaga garantida por omissão na reserva ou por uma regra
+de outro local. Diferencie existência de estacionamento de disponibilidade para aquela estadia.
+Responda o que estiver confirmado. Se faltar a regra, esclareça a dúvida específica ou ofereça
+a conferência pela equipe aqui na conversa. Não alegue consulta ou transferência que não ocorreu.
+"""
+
+
+def _parking_followup(message, text):
+    # Repair only a dead end, never overwrite details, questions or mixed requests.
+    request = " ".join(message.lower().split())
+    if not re.fullmatch(
+        r"(?:(?:oi|olá|bom dia|boa tarde|boa noite)[,! .]*)?"
+        r"(?:(?:quero|gostaria de) saber (?:do|sobre o)|como funciona o|tem|há) "
+        r"(?:estacionamento|garagem)[?!. ]*", request,
+    ):
+        return text
+    # Only replace statements that convey no property-specific information.
+    sentences = re.split(r"[.!]+ +", " ".join(text.lower().split()).rstrip(".!"))
+    unavailable = (
+        r"(?:sobre (?:o estacionamento|a garagem),? )?"
+        r"(?:(?:(?:essa |a )?informação|o estacionamento) não consta (?:nos detalhes da|na) (?:sua )?reserva|"
+        r"(?:é um ponto que precisa de verificação, então )?não (?:consigo|posso) confirmar "
+        r"(?:a disponibilidade de vaga|se há estacionamento|essa informação)(?: por aqui)?)"
+    )
+    if not all(re.fullmatch(unavailable, sentence) for sentence in sentences):
+        return text
+    return ("As regras de estacionamento variam por condomínio. Você quer saber se há vaga "
+            "incluída na hospedagem, se existe cobrança ou como funciona o acesso?")
+
+
 PUBLIC_RULE = """
 Em manutenção, responda no especialista quando pedirem orientação simples e segura.
 Não passe por Reservas para orientar sobre equipamento. Use apenas a consulta atual para cotar.
@@ -194,6 +229,10 @@ def guard_public_reply(callback_context, llm_response):
         facts = current_facts(callback_context) if getattr(callback_context, "invocation_id", None) else None
         safe = facts or "Pode confirmar o código da reserva para eu verificar o acesso ao portal?"
     safe = safe or public_reply(message, text)
+    if safe == text and getattr(callback_context, "agent_name", None) in {
+        "subagent_posvenda_crcn", "subagent_posvenda_booking_crcn",
+    }:
+        safe = _parking_followup(message, text)
     if text == safe:
         return None
     from google.genai.types import Part
