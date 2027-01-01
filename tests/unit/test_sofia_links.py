@@ -1,0 +1,40 @@
+from types import SimpleNamespace as Obj
+
+import pytest
+from google.adk.models.llm_response import LlmResponse
+from google.genai.types import Content, Part
+
+from src.services.adk.sofia_public import guard_public_reply
+
+URL = "https://www.centraldereservascaldas.com.br/customer/pt/booking?id=LG16J&from=2027-02-02&to=2027-02-04&persons=4"
+DETAILS = "consultar_detalhes_acomodacao_crcn"
+FACT = "A roupa de cama não está incluída. Há aluguel."
+
+
+def run(message, answer, previous=URL, tools=(DETAILS,)):
+    events = [Obj(author="sofia", invocation_id="before", content=Content(parts=[Part(text=previous)]))]
+    for name in tools:
+        part = Part.from_function_response(name=name, response={"result": "ok"})
+        events.append(Obj(author="sofia", invocation_id="now", content=Content(parts=[part])))
+    ctx = Obj(invocation_id="now", session=Obj(events=events), user_content=Content(parts=[Part(text=message)]))
+    res = LlmResponse(content=Content(parts=[Part(text=answer)]))
+    return (guard_public_reply(ctx, res) or res).content.parts[0].text
+
+
+@pytest.mark.parametrize("caption", ["Link do apartamento:", "Segue o link do Eldorado Flat 706 B2:", ""])
+@pytest.mark.parametrize("message", ["Tem roupa de cama?", "Vi no link " + URL + " e o enxoval?", "Tem estacionamento?"])
+def test_drop_only_repeated_offer(message, caption):
+    assert run(message, FACT+"\n\n"+caption+"\n"+URL) == FACT
+
+
+@pytest.mark.parametrize("message", ["Reenvie o link", "Tem enxoval? Me manda o link também.",
+                                     "Nova cotação com estacionamento", "Como recebo o voucher?"])
+def test_keep_requested_or_distinct_turn(message):
+    assert run(message, URL) == URL
+
+
+def test_no_change_without_evidence_or_with_fresh_offer():
+    for tools in ((), (DETAILS, "buscar_disponibilidade_crcn"), ("consultar_reserva_crcn",)):
+        assert run("Tem enxoval?", URL, tools=tools) == URL
+    assert run("Tem enxoval?", URL, previous=URL+"0") == URL
+    assert run("Tem enxoval?", FACT+" "+URL) == FACT

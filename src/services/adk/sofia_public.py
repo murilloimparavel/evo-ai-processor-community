@@ -233,6 +233,9 @@ def guard_public_reply(callback_context, llm_response):
         "subagent_posvenda_crcn", "subagent_posvenda_booking_crcn",
     }:
         safe = _parking_followup(message, text)
+    if safe == text:
+        from .sofia_links import without_old_offer
+        safe = without_old_offer(callback_context, message, text)
     if text == safe:
         return None
     from google.genai.types import Part
