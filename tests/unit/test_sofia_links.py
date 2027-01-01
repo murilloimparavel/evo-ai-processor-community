@@ -53,3 +53,27 @@ def test_direct_reference_routes_once():
     for other in [text+" Paguei e não recebi", text+" Quero atendente", text+" "+URL,
                   text.replace(".com/", ".com.exemplo/"), text+" Quero nova cotação"]:
         assert detail_action(parent, other, []) is None
+
+
+def test_url_in_question_and_caption_with_blank_line():
+    pasted = 'https://centraldereservascaldas.com/apartamento/LG16J'
+    assert run("Vi no link "+pasted+" . Tem roupa de cama?", FACT+"\n\n"+pasted) == FACT
+    assert run("Tem enxoval?", FACT+"\n\nLink do Eldorado:\n\n"+URL) == FACT
+
+
+def test_only_completed_detail_restricts_this_generation():
+    from google.adk.models.llm_request import LlmRequest
+    from google.genai.types import Tool
+    from src.services.adk.sofia_links import finish_detail_turn
+
+    for msg, success, closed in [('Tem roupa de cama?', True, True), ('Tem enxoval?', False, False),
+                                 ('E o enxoval? Quero atendente.', True, False),
+                                 ('Paguei o enxoval e não recebi.', True, False),
+                                 ('Tem enxoval? Manda o link.', True, False)]:
+        req = LlmRequest()
+        req.config.tools = [Tool()]
+        original = req.config
+        part = Part.from_function_response(name=DETAILS, response={'sucesso': success, 'textos': {'descricao': FACT}})
+        finish_detail_turn(req, msg, [Obj(content=Content(parts=[part]))])
+        assert (req.config.tools is None) == closed
+        assert original.tools

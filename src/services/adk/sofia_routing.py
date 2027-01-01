@@ -183,7 +183,9 @@ def route_public_turn(callback_context, llm_request):
     actions = [e for e in ctx.session.events if e.invocation_id == ctx.invocation_id
                and e.author != "user" and e.content]
     if all(p.text for p in ctx.user_content.parts):
-        from .sofia_links import detail_action
+        from .sofia_links import detail_action, finish_detail_turn
+        if actions:
+            finish_detail_turn(llm_request, " ".join(p.text for p in ctx.user_content.parts), actions)
         decision = detail_action(agent, " ".join(p.text for p in ctx.user_content.parts), actions)
         if decision:
             name, args = decision
