@@ -58,3 +58,33 @@ def without_old_offer(context, message, reply):
                 continue
         lines.append(clean)
     return "\n".join(lines).strip() or "Qual detalhe dessa acomodação você gostaria de confirmar?"
+
+
+def detail_action(agent, message, actions):
+    """Route a single unambiguous property question, once per invocation."""
+    if any(getattr(p.function_call or p.function_response, "name", None) != "transfer_to_agent"
+           for e in actions for p in e.content.parts or []):
+        return None
+    urls = _OFFER.findall(message)
+    if len(urls) != 1 or len(re.findall(r"https?://", message, re.I)) != 1:
+        return None
+    match = re.fullmatch(r"https://(?:www\.)?centraldereservascaldas\.com(?:\.br)?/"
+                         r"(?:apartamento|pt/apartment)/([A-Z0-9]{5})(?:[/?#][^\s]*)?", urls[0].rstrip(".,;!"))
+    if not match or match[1].isdigit():
+        return None
+    question = _OFFER.sub("", message)
+    if not _INFO.search(question) or _ASK.search(question):
+        return None
+    if re.search(r"human[oa]|atendente|equipe|pag|contrat|cheguei|hospedad|recebi|faltando|"
+                 r"defeito|quebrad|funciona|voucher|reembolso|reserva existente|outr[oa] apart", question, re.I):
+        return None
+    if _REQUEST.search(re.sub(r"\b(?:no link|sem reservar|na diária)\b", "", question, flags=re.I)):
+        return None
+    if agent.name == "subagent_manutencao_crcn" and not actions:
+        parent = getattr(agent, "parent_agent", None)
+        if getattr(parent, "name", None) == "subagent_posvenda_crcn" and not agent.disallow_transfer_to_parent:
+            return "transfer_to_agent", {"agent_name": parent.name}
+    name = "consultar_detalhes_acomodacao_crcn"
+    if any(getattr(tool, "name", None) == name for tool in agent.tools):
+        return name, {"listingId": match[1]}
+    return None

@@ -38,3 +38,18 @@ def test_no_change_without_evidence_or_with_fresh_offer():
         assert run("Tem enxoval?", URL, tools=tools) == URL
     assert run("Tem enxoval?", URL, previous=URL+"0") == URL
     assert run("Tem enxoval?", FACT+" "+URL) == FACT
+
+
+def test_direct_reference_routes_once():
+    from src.services.adk.sofia_links import detail_action
+
+    parent = Obj(name="subagent_posvenda_crcn", tools=[Obj(name=DETAILS)])
+    child = Obj(name="subagent_manutencao_crcn", parent_agent=parent, disallow_transfer_to_parent=False, tools=[])
+    text = "Vi no link https://centraldereservascaldas.com/apartamento/LG16J . Tem roupa de cama? Sem reservar."
+    assert detail_action(child, text, []) == ("transfer_to_agent", {"agent_name": parent.name})
+    assert detail_action(parent, text, []) == (DETAILS, {"listingId": "LG16J"})
+    event = Obj(content=Content(parts=[Part.from_function_call(name=DETAILS, args={})]))
+    assert detail_action(parent, text, [event]) is None
+    for other in [text+" Paguei e não recebi", text+" Quero atendente", text+" "+URL,
+                  text.replace(".com/", ".com.exemplo/"), text+" Quero nova cotação"]:
+        assert detail_action(parent, other, []) is None

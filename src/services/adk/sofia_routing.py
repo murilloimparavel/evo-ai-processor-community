@@ -182,6 +182,14 @@ def route_public_turn(callback_context, llm_request):
         return LlmResponse(content=types.Content(role="model", parts=[types.Part(text=facts)]))
     actions = [e for e in ctx.session.events if e.invocation_id == ctx.invocation_id
                and e.author != "user" and e.content]
+    if all(p.text for p in ctx.user_content.parts):
+        from .sofia_links import detail_action
+        decision = detail_action(agent, " ".join(p.text for p in ctx.user_content.parts), actions)
+        if decision:
+            name, args = decision
+            call = types.Part.from_function_call(name=name, args=args)
+            call.function_call.id = "call_" + uuid4().hex
+            return LlmResponse(content=types.Content(role="model", parts=[call]))
     # A child can delegate the explicit request. Only a single routing
     # exchange to this parent can precede it, never a prior human tool call.
     if actions:
